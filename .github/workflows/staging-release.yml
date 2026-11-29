@@ -1,0 +1,40 @@
+# The staging release entry: a manual dispatch on `staging` that publishes the `_test`
+# candidate and runs the smoke. This is one of the CLI's custom entries after the standard
+# stages (CI, Staging Build, Online Build); the other is Online Release
+# (`cli-release.yml`, which this calls).
+#
+# **Why a caller instead of a push trigger on `cli-release.yml`.** `staging` pushes run
+# `Staging CI` and `Staging Build` only, and publishing the candidate is an explicit action —
+# the same split server and web use for their deploys. The called workflow still sees
+# `refs/heads/staging`, so its `_test` path, `staging-cli` environment and smoke run unchanged.
+#
+# **The publish run builds the bytes it ships.** It does not reuse `Staging Build`'s artifact:
+# the candidate version is the next patch above the live channel *at publish time*, so a
+# formal release that lands between the merge and this dispatch moves it. The tag release
+# builds for the same reason (its version comes from the tag).
+#
+# **The guard cannot be dropped.** A `workflow_dispatch` can be started from any branch; this
+# job only runs when the selected ref is `staging`, so a dispatch from a feature branch can
+# never publish under `_test/`.
+name: Staging Release
+
+on:
+  workflow_dispatch:
+
+# **At least what `cli-release.yml` declares.** A called workflow can only use permissions
+# the caller grants, so these cover every job's needs: `build` signs with OIDC and attests
+# (`id-token`, `attestations`); `publish` reads run history (`actions`) and, on the formal
+# channels it never takes here, writes the GitHub Release (`contents`). `contents: write`
+# is a superset of the top-level `contents: read` and avoids capping the publish job.
+permissions:
+  contents: write
+  actions: read
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Publish the staging candidate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging'
+    uses: ./.github/workflows/cli-release.yml
+    secrets: inherit

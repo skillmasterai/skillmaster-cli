@@ -1,0 +1,33 @@
+# The staging build: every push to `staging` compiles and packages the candidate.
+#
+# This is the standard `Staging Build` stage. It produces the same signed `_test`
+# packages `Staging Release` publishes, but writes nothing to the bucket — publishing
+# is a manual step (`staging-release.yml`), the same split server and web use.
+#
+# **Why it calls `cli-release.yml` instead of repeating the build steps.** The build
+# must sign with the staging key, attest its provenance and print the same
+# `version (revision)` the smoke will assert; a second copy of those steps would drift.
+# `build_only` stops the shared implementation after the build job.
+name: Staging Build
+
+on:
+  push:
+    branches: [ staging ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # At least what every job of `cli-release.yml` declares, or GitHub refuses the
+    # call at startup: `build` needs `id-token` / `attestations`, `publish` (skipped
+    # here) declares `contents: write` and `actions: read`.
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/cli-release.yml
+    with:
+      build_only: true
+    secrets: inherit
