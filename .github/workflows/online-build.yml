@@ -1,0 +1,34 @@
+# The online build: every push to `main` compiles and packages the merge commit.
+#
+# This is the standard `Online Build` stage. Unlike server and web, the artifact is
+# not what ships: a formal release is cut by a `cli/v*` tag, and that run builds the
+# tag (the version comes from the tag, not from a previous build). This stage exists
+# so a `main` merge is proven to compile and package on its own, with the same build
+# steps every other entry uses.
+#
+# **It does not sign with the formal key.** The `release` environment has a required
+# reviewer and an automatic build must not wait for one, so the shared implementation
+# skips minisign for a `main` push and marks the channel `none` — nothing here can be
+# published.
+name: Online Build
+
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Same union as `staging-build.yml`: GitHub validates the callee's declared
+    # permissions at startup, whether or not the job that needs them runs.
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/cli-release.yml
+    with:
+      build_only: true
+    secrets: inherit
