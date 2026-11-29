@@ -2,8 +2,10 @@
 # and why only a formal tag uploads — are RELEASE.md §1–§7. This file implements
 # them; when the two disagree, that document wins.
 #
-# **A tag is the only trigger.** Merging to main runs the tests (cli.yml) and publishes nothing:
-# the release cadence and the merge cadence are separate decisions.
+# **Two triggers, two channels.** A push to `staging` publishes the `_test` candidate and runs
+# the smoke in the same run (v99); a formal tag publishes the live version and is still the only
+# thing the site serves at the root. Merging to `main` itself runs the tests (cli.yml) and
+# publishes nothing.
 #
 # **`-rc` tags build and do not upload.** That is how the pipeline is exercised without putting a
 # prerelease on the download site, which only ever carries formal versions.
@@ -33,12 +35,32 @@ on:
     branches: [ staging ]
     tags:
       - 'cli/v*'
-  # No inputs on purpose: a dispatch cannot ask to publish, and a rehearsal cannot be mistaken for
-  # one in the Actions list — the version it prints starts with `0.0.0-test`.
+  # A dispatch on `staging` is a rehearsal of the automatic path: it can run the smoke, force
+  # it to fail (to exercise the marker restore), or skip it. On other refs it keeps the
+  # `0.0.0-test` shape and cannot be mistaken for a release.
   workflow_dispatch:
+    inputs:
+      e2e:
+        description: 'Staging rehearsal: run the smoke, force it to fail, or skip it'
+        type: choice
+        options: [run, fail, skip]
+        default: run
 
 permissions:
   contents: read
+
+# **One run per channel writer.** A `_test` publish (push staging, a `-test` tag, or a dispatch)
+# holds this lock through its upload, the smoke, and any restore; otherwise two of them interleave
+# the fixed `_test/` keys and the first one's smoke installs the second one's binary. Live, beta
+# and rc tags get their own groups, so a rehearsal can never cancel a pending formal release.
+concurrency:
+  group: >-
+    cli-release-${{ (github.event_name == 'workflow_dispatch' ||
+                     github.ref == 'refs/heads/staging' ||
+                     contains(github.ref, '-test')) ? 'test' :
+                    (contains(github.ref, '-beta') ? 'beta' :
+                     (contains(github.ref, '-rc') ? 'rc' : 'live')) }}
+  cancel-in-progress: false
 
 
 env:
@@ -55,9 +77,12 @@ jobs:
   build:
     name: Build every package
     runs-on: ubuntu-latest
-    # The formal signing key lives in `release`, behind a required reviewer. A staging build
-    # cannot wait for a person, so it uses `staging-cli`: no reviewer and its own key (ADR 0255).
-    environment: ${{ github.ref == 'refs/heads/staging' && 'staging-cli' || 'release' }}
+    # The formal signing key lives in `release`, behind a required reviewer. A `_test` writer
+    # (push staging, a `-test` tag, or a dispatch) cannot wait for a person, so it uses
+    # `staging-cli`: no reviewer and its own key (ADR 0255). Live and beta keep `release`.
+    environment: >-
+      ${{ (github.ref == 'refs/heads/staging' || contains(github.ref, '-test') ||
+          github.event_name == 'workflow_dispatch') ? 'staging-cli' : 'release' }}
     # `id-token` is what lets cosign sign with the workflow's own OIDC identity and what
     # `actions/attest-build-provenance` turns into a build-provenance attestation;
     # `attestations: write` is where that attestation is stored.
@@ -95,11 +120,11 @@ jobs:
       - name: Read the version
         id: version
         run: |
-          # **A push to `staging` publishes the candidate automatically.** The version tag is the
+          # **A run on `staging` publishes the candidate automatically.** The version tag is the
           # next patch above whatever the live channel serves, so it stays stable between formal
           # releases; the revision is what distinguishes two builds. Read the marker from the
           # bucket origin, not `dl.`: a runner's TLS to the proxied name is reset (2026-10-26).
-          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/staging" ]; then
+          if [ "$GITHUB_REF" = "refs/heads/staging" ]; then
             live="$(curl -fsSL --retry 3 --retry-delay 2 \
               "https://${OSS_BUCKET}.oss-cn-hangzhou.aliyuncs.com/version.txt")"
             if ! printf '%s' "$live" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -110,7 +135,7 @@ jobs:
             rest="${live#*.}"
             minor="${rest%%.*}"
             patch="${rest##*.}"
-            release="$major.$minor.$((patch + 1))"
+            release="$major.$minor.$((10#$patch + 1))"
             version="${release}-test"
             revision="${GITHUB_SHA:0:7}"
             {
@@ -321,6 +346,15 @@ jobs:
             echo "::error::could not install $1 in three attempts — the runner could not reach its mirror"
             return 1
           }
+          # A `_test` writer signs with its own key; falling back to the repository's formal
+          # public key would publish signatures that cannot verify (ADR 0255).
+          if { [ "$GITHUB_REF" = "refs/heads/staging" ] ||
+               [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] ||
+               printf '%s' "$GITHUB_REF" | grep -q -- '-test'; } &&
+             [ -z "${MINISIGN_PUBLIC_KEY:-}" ]; then
+            echo "::error::staging-cli does not define MINISIGN_PUBLIC_KEY; refusing to publish an unverifiable signature" >&2
+            exit 1
+          fi
           install_pkg minisign
           install -d "$RUNNER_TEMP/minisign"
           printf '%s' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign/minisign.key"
@@ -409,9 +443,12 @@ jobs:
     # credentials could not be environment-scoped. The same tag answers the same question twice —
     # GitHub approves per job, so this job asks for its own approval after `build`.
     #
-    # A staging publish cannot wait for a reviewer; `staging-cli` is that channel's environment
-    # (ADR 0255). The formal path still uses `release`.
-    environment: ${{ github.ref == 'refs/heads/staging' && 'staging-cli' || 'release' }}
+    # A `_test` publish cannot wait for a reviewer; `staging-cli` is that channel's environment
+    # (ADR 0255). Live and beta still use `release`. The bucket keys are repository-level, so
+    # this choice is about the signing key, not about who may write.
+    environment: >-
+      ${{ (github.ref == 'refs/heads/staging' || contains(github.ref, '-test') ||
+          github.event_name == 'workflow_dispatch') ? 'staging-cli' : 'release' }}
     # Creating the GitHub Release that mirrors these bytes needs to write to the repository; that is
     # the only repository write this job performs, and it is scoped to this job.
     permissions:
@@ -426,7 +463,7 @@ jobs:
     # can leave the first of them unpublished — and since the site only moves forward, that version
     # is then skipped for good. Push formal tags one at a time.
     concurrency:
-      group: cli-release-publish
+      group: cli-release-publish-${{ needs.build.outputs.channel }}
       cancel-in-progress: false
     env:
       VERSION: ${{ needs.build.outputs.version }}
@@ -473,10 +510,12 @@ jobs:
           set -euo pipefail
           run_id=""
           while read -r candidate; do
+            # `contains`, not `startswith`: a job from a reusable workflow may carry the
+            # caller's name as a prefix in the REST response.
             mac="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
-              --jq '[.jobs[] | select(.name | startswith("macOS install")) | .conclusion] | .[0] // ""')"
+              --jq '[.jobs[] | select((.name // "") | contains("macOS install")) | .conclusion] | .[0] // ""')"
             win="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
-              --jq '[.jobs[] | select(.name | startswith("Windows install")) | .conclusion] | .[0] // ""')"
+              --jq '[.jobs[] | select((.name // "") | contains("Windows install")) | .conclusion] | .[0] // ""')"
             if [ "$mac" = success ] && [ "$win" = success ]; then run_id="$candidate"; break; fi
           done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/cli-release.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=20" \
             --jq '.workflow_runs[] | select(.head_branch == "staging" and .conclusion == "success") | .id')
@@ -657,8 +696,14 @@ jobs:
           set -euo pipefail
           code="$(curl -sS -o "$RUNNER_TEMP/previous-version.txt" -w '%{http_code}' \
             "https://${OSS_BUCKET}.oss-cn-hangzhou.aliyuncs.com${ROOT}/version.txt")" || code=000
-          if [ "$code" != "200" ]; then
+          if [ "$code" = "404" ]; then
+            # Only a missing marker means "there is nothing to restore to". A 503 or a
+            # timeout must not be recorded as `none`: the restore would then delete a
+            # marker that was there all along.
             printf 'none\n' > "$RUNNER_TEMP/previous-version.txt"
+          elif [ "$code" != "200" ]; then
+            echo "::error::cannot read the previous _test marker (HTTP $code)" >&2
+            exit 1
           fi
           echo "previous marker: $(cat "$RUNNER_TEMP/previous-version.txt")"
 
@@ -936,16 +981,26 @@ jobs:
   e2e:
     name: Staging E2E ${{ needs.build.outputs.release }} (${{ needs.build.outputs.version }})
     needs: [ build, publish ]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    # A push always smokes; a dispatch on staging can skip it. `e2e=fail` makes the
+    # called workflow exit before installing, which is how T5 exercises the restore.
+    if: >-
+      github.ref == 'refs/heads/staging' &&
+      (github.event_name == 'push' || inputs.e2e != 'skip')
     uses: ./.github/workflows/staging-e2e.yml
     with:
       release: ${{ needs.build.outputs.release }}
       candidate: ${{ needs.build.outputs.version }}
+      simulate_failure: ${{ inputs.e2e == 'fail' }}
 
   restore:
     name: Restore the previous _test marker
     needs: [ build, publish, e2e ]
-    if: always() && needs.e2e.result == 'failure' && github.ref == 'refs/heads/staging'
+    if: >-
+      always() && github.ref == 'refs/heads/staging' &&
+      (needs.e2e.result == 'failure' || needs.e2e.result == 'cancelled')
+    # Same environment as the writer, so a future move of the bucket keys to environment
+    # scope does not silently break this path.
+    environment: staging-cli
     runs-on: ubuntu-latest
     steps:
       - name: Take the previous marker
