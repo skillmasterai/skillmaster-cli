@@ -16,6 +16,21 @@
 name: Staging E2E
 
 on:
+  workflow_call:
+    inputs:
+      release:
+        description: 'The version this run vouches for, e.g. 1.11.0 (the live tag it gates)'
+        required: true
+        type: string
+      candidate:
+        description: 'The version the installed binary must print, e.g. 1.11.0-test'
+        required: true
+        type: string
+      simulate_failure:
+        description: 'Exit before installing; the caller uses this to exercise its restore path'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       release:
@@ -40,6 +55,12 @@ jobs:
     runs-on: macos-15
     environment: staging
     steps:
+      - name: Simulate a failing smoke
+        if: inputs.simulate_failure
+        run: |
+          echo "::error::simulated failure: the caller asked to exercise its restore path" >&2
+          exit 1
+
       - name: Install the candidate from the test channel
         env:
           SKILLMASTER_DL_URL: ${{ vars.STAGING_DL_URL }}
@@ -86,6 +107,13 @@ jobs:
     runs-on: windows-latest
     environment: staging
     steps:
+      - name: Simulate a failing smoke
+        if: inputs.simulate_failure
+        shell: pwsh
+        run: |
+          Write-Error "simulated failure: the caller asked to exercise its restore path"
+          exit 1
+
       - name: Install the candidate from the test channel
         shell: pwsh
         env:
