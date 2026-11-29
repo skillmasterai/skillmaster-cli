@@ -493,6 +493,21 @@ jobs:
           # The Gitee mirror pushes this history; a depth-1 clone cannot be pushed.
           fetch-depth: 0
 
+      # **A promotion merge commit is new, but its content is not.** When the tagged commit
+      # merges `staging` into `main`, its second parent is the staging tip that published the
+      # candidate. If the two trees match, the parent's E2E run vouches for this release: the
+      # bytes are the same, and there is no reason to publish a second candidate for it.
+      - name: Resolve the pre-release commit
+        id: pre
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          read -r _ p1 p2 <<< "$(git rev-list --parents -n 1 "$GITHUB_SHA")" || true
+          if [ -n "${p2:-}" ] && [ "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$(git rev-parse "$p2^{tree}")" ]; then
+            sha="$p2"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       # **A formal release is not the first place this binary runs.** Two paths vouch for the
       # same commit: a push to `staging` publishes the candidate and runs the E2E in the same
       # workflow (the jobs are named `macOS install…` / `Windows install…`), or the older manual
@@ -506,6 +521,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
+          PRE_SHA: ${{ steps.pre.outputs.sha }}
         run: |
           set -euo pipefail
           run_id=""
@@ -517,26 +533,26 @@ jobs:
             win="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
               --jq '[.jobs[] | select((.name // "") | contains("Windows install")) | .conclusion] | .[0] // ""')"
             if [ "$mac" = success ] && [ "$win" = success ]; then run_id="$candidate"; break; fi
-          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/cli-release.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=20" \
+          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/cli-release.yml/runs?head_sha=$PRE_SHA&event=push&per_page=20" \
             --jq '.workflow_runs[] | select(.head_branch == "staging" and .conclusion == "success") | .id')
           if [ -n "$run_id" ]; then
-            echo "staging publish run $run_id passed E2E for $GITHUB_SHA"
+            echo "staging publish run $run_id passed E2E for $PRE_SHA"
             exit 0
           fi
           prefix="Staging E2E ${VERSION} ("
           # **`jq -r --arg`, not `gh api --jq --arg`.** `gh api` has no `--arg`; it would treat the
           # flag as the jq program and fail with "accepts 1 arg(s)". The run list is fetched first,
           # then filtered by the standalone jq.
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/staging-e2e.yml/runs?head_sha=$GITHUB_SHA&per_page=50" \
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/staging-e2e.yml/runs?head_sha=$PRE_SHA&per_page=50" \
             > "$RUNNER_TEMP/staging-runs.json"
           run_id="$(jq -r --arg prefix "$prefix" \
             '[.workflow_runs[] | select((.display_title | startswith($prefix)) and .conclusion == "success")][0].id // empty' \
             "$RUNNER_TEMP/staging-runs.json")"
           if [ -z "$run_id" ]; then
-            echo "::error::no successful Staging E2E for $GITHUB_SHA: neither a staging publish run nor a standalone 'Staging E2E ${VERSION} (…)' run passed" >&2
+            echo "::error::no successful Staging E2E for $PRE_SHA (or $GITHUB_SHA with the same tree): neither a staging publish run nor a standalone 'Staging E2E ${VERSION} (…)' run passed" >&2
             exit 1
           fi
-          echo "staging E2E run $run_id passed for $GITHUB_SHA (release $VERSION)"
+          echo "staging E2E run $run_id passed for $PRE_SHA (release $VERSION)"
 
       - name: Fetch the packages
         uses: actions/download-artifact@v4
