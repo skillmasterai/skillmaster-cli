@@ -11,9 +11,9 @@
 # needs installing.
 #
 # **A step that names its own shell is not bash**, so it is skipped: `shell: pwsh` is parsed by
-# PowerShell itself (shell.yml does that where it is written), and checking it here would mean
-# rewriting a PowerShell command as bash. Only the default step — the one that runs bash — is this
-# file's business.
+# PowerShell itself (the syntax job of ci.yml does that where it is written), and checking it
+# here would mean rewriting a PowerShell command as bash. Only the default step — the one that
+# runs bash — is this file's business.
 require "yaml"
 require "tempfile"
 
