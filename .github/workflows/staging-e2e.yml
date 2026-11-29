@@ -16,6 +16,16 @@
 name: Staging E2E
 
 on:
+  workflow_call:
+    inputs:
+      release:
+        description: 'The version this run vouches for, e.g. 1.11.0 (the live tag it gates)'
+        required: true
+        type: string
+      candidate:
+        description: 'The version the installed binary must print, e.g. 1.11.0-test'
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       release:

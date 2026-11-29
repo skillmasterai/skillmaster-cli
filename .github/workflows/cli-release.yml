@@ -30,6 +30,7 @@ name: CLI release
 
 on:
   push:
+    branches: [ staging ]
     tags:
       - 'cli/v*'
   # No inputs on purpose: a dispatch cannot ask to publish, and a rehearsal cannot be mistaken for
@@ -54,10 +55,9 @@ jobs:
   build:
     name: Build every package
     runs-on: ubuntu-latest
-    # The signing key lives in this environment, behind a required reviewer: a commit that
-    # reaches main still cannot read it without a person approving the run. The tag run waits
-    # for that approval before it builds anything.
-    environment: release
+    # The formal signing key lives in `release`, behind a required reviewer. A staging build
+    # cannot wait for a person, so it uses `staging-cli`: no reviewer and its own key (ADR 0255).
+    environment: ${{ github.ref == 'refs/heads/staging' && 'staging-cli' || 'release' }}
     # `id-token` is what lets cosign sign with the workflow's own OIDC identity and what
     # `actions/attest-build-provenance` turns into a build-provenance attestation;
     # `attestations: write` is where that attestation is stored.
@@ -72,6 +72,8 @@ jobs:
       # Only beta builds carry it: the beta version string is fixed across builds, so the commit is
       # what tells two of them apart.
       revision: ${{ steps.version.outputs.revision }}
+      # The formal version this staging candidate is rehearsing (empty on other paths).
+      release: ${{ steps.version.outputs.release }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -82,7 +84,7 @@ jobs:
       # §2: a tag that is not in main's history is refused. Otherwise a release can be cut from the
       # middle of a branch, and the thing users download has never been reviewed as a whole.
       - name: The tag is on main
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         run: |
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -93,6 +95,33 @@ jobs:
       - name: Read the version
         id: version
         run: |
+          # **A push to `staging` publishes the candidate automatically.** The version tag is the
+          # next patch above whatever the live channel serves, so it stays stable between formal
+          # releases; the revision is what distinguishes two builds. Read the marker from the
+          # bucket origin, not `dl.`: a runner's TLS to the proxied name is reset (2026-10-26).
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/staging" ]; then
+            live="$(curl -fsSL --retry 3 --retry-delay 2 \
+              "https://${OSS_BUCKET}.oss-cn-hangzhou.aliyuncs.com/version.txt")"
+            if ! printf '%s' "$live" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::cannot read the live version from the bucket (got '$live'); a staging publish needs it to name the candidate" >&2
+              exit 1
+            fi
+            major="${live%%.*}"
+            rest="${live#*.}"
+            minor="${rest%%.*}"
+            patch="${rest##*.}"
+            release="$major.$minor.$((patch + 1))"
+            version="${release}-test"
+            revision="${GITHUB_SHA:0:7}"
+            {
+              echo "version=$version"
+              echo "release=$release"
+              echo "channel=test"
+              echo "revision=$revision"
+            } >> "$GITHUB_OUTPUT"
+            echo "$version ($revision) is the staging candidate for $release; it publishes under \`_test/\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # A dispatch has no tag to read: it is a rehearsal of this file, so it takes a version
           # that cannot be mistaken for a release.
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
@@ -267,6 +296,9 @@ jobs:
       - name: Sign the checksums with minisign
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          # Set on `staging-cli` only: the staging key signs the test channel, and its public
+          # half has to travel with the packages (ADR 0255).
+          MINISIGN_PUBLIC_KEY: ${{ vars.MINISIGN_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
@@ -296,8 +328,14 @@ jobs:
           minisign -S -s "$RUNNER_TEMP/minisign/minisign.key" \
             -x dist/checksums.txt.minisig -m dist/checksums.txt \
             -t "skillmaster ${{ steps.version.outputs.version }}"
-          minisign -V -p minisign.pub -x dist/checksums.txt.minisig -m dist/checksums.txt
-          cp minisign.pub dist/minisign.pub
+          pub="$RUNNER_TEMP/minisign/minisign.pub"
+          if [ -n "${MINISIGN_PUBLIC_KEY:-}" ]; then
+            printf '%s\n' "$MINISIGN_PUBLIC_KEY" > "$pub"
+          else
+            cp minisign.pub "$pub"
+          fi
+          minisign -V -p "$pub" -x dist/checksums.txt.minisig -m dist/checksums.txt
+          cp "$pub" dist/minisign.pub
 
       # **Provenance, not a signature.** This says the files were built by this workflow from this
       # commit in this public repository; `gh attestation verify <file> --repo` checks it. The
@@ -370,7 +408,10 @@ jobs:
     # environment: anyone able to edit `main` could publish without a reviewer, and the write
     # credentials could not be environment-scoped. The same tag answers the same question twice —
     # GitHub approves per job, so this job asks for its own approval after `build`.
-    environment: release
+    #
+    # A staging publish cannot wait for a reviewer; `staging-cli` is that channel's environment
+    # (ADR 0255). The formal path still uses `release`.
+    environment: ${{ github.ref == 'refs/heads/staging' && 'staging-cli' || 'release' }}
     # Creating the GitHub Release that mirrors these bytes needs to write to the repository; that is
     # the only repository write this job performs, and it is scoped to this job.
     permissions:
@@ -415,14 +456,11 @@ jobs:
           # The Gitee mirror pushes this history; a depth-1 clone cannot be pushed.
           fetch-depth: 0
 
-      # **A formal release is not the first place this binary runs.** The staging smoke must have
-      # passed for the same commit on macOS and Windows. A test/beta build is not gated: those
-      # channels are how the smoke itself gets a candidate.
-      # **The run must have vouched for this version, not just run on this commit.** The E2E
-      # workflow installs whatever `_test/version.txt` points at, so it takes a required
-      # `candidate` input, asserts the installed binary prints it, and puts the `release` it
-      # vouches for in the run name (`Staging E2E <release> (<candidate>)`). A run for any other
-      # release does not count, even from the same commit.
+      # **A formal release is not the first place this binary runs.** Two paths vouch for the
+      # same commit: a push to `staging` publishes the candidate and runs the E2E in the same
+      # workflow (the jobs are named `macOS install…` / `Windows install…`), or the older manual
+      # path is a standalone `staging-e2e` run whose name carries release and candidate. Either
+      # counts. A test/beta build is not gated: those channels are how the smoke gets a candidate.
       #
       # **No `status=success` on the list query.** That index lags a finished run (the same
       # 2026-11-10 finding as console.yml); the run's own conclusion is the gate.
@@ -433,6 +471,19 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
+          run_id=""
+          while read -r candidate; do
+            mac="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
+              --jq '[.jobs[] | select(.name | startswith("macOS install")) | .conclusion] | .[0] // ""')"
+            win="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs" \
+              --jq '[.jobs[] | select(.name | startswith("Windows install")) | .conclusion] | .[0] // ""')"
+            if [ "$mac" = success ] && [ "$win" = success ]; then run_id="$candidate"; break; fi
+          done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/cli-release.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=20" \
+            --jq '.workflow_runs[] | select(.head_branch == "staging" and .conclusion == "success") | .id')
+          if [ -n "$run_id" ]; then
+            echo "staging publish run $run_id passed E2E for $GITHUB_SHA"
+            exit 0
+          fi
           prefix="Staging E2E ${VERSION} ("
           # **`jq -r --arg`, not `gh api --jq --arg`.** `gh api` has no `--arg`; it would treat the
           # flag as the jq program and fail with "accepts 1 arg(s)". The run list is fetched first,
@@ -443,7 +494,7 @@ jobs:
             '[.workflow_runs[] | select((.display_title | startswith($prefix)) and .conclusion == "success")][0].id // empty' \
             "$RUNNER_TEMP/staging-runs.json")"
           if [ -z "$run_id" ]; then
-            echo "::error::no successful Staging E2E run named '${prefix}…)' for $GITHUB_SHA; run the Staging E2E workflow with release=$VERSION and the candidate's version first" >&2
+            echo "::error::no successful Staging E2E for $GITHUB_SHA: neither a staging publish run nor a standalone 'Staging E2E ${VERSION} (…)' run passed" >&2
             exit 1
           fi
           echo "staging E2E run $run_id passed for $GITHUB_SHA (release $VERSION)"
@@ -596,6 +647,28 @@ jobs:
             [ "$want" = "$got" ] || { echo "::error::staged $name differs from checksums.txt"; exit 1; }
           done
           echo "the staging area is complete and byte-identical to the build"
+
+      # **Keep what was there before the marker moves.** The updater reads `_test/version.txt`;
+      # if the E2E below fails, putting this file back is the rollback. It has to be captured
+      # before the promote step overwrites it.
+      - name: Remember the previous _test marker
+        if: github.ref == 'refs/heads/staging'
+        run: |
+          set -euo pipefail
+          code="$(curl -sS -o "$RUNNER_TEMP/previous-version.txt" -w '%{http_code}' \
+            "https://${OSS_BUCKET}.oss-cn-hangzhou.aliyuncs.com${ROOT}/version.txt")" || code=000
+          if [ "$code" != "200" ]; then
+            printf 'none\n' > "$RUNNER_TEMP/previous-version.txt"
+          fi
+          echo "previous marker: $(cat "$RUNNER_TEMP/previous-version.txt")"
+
+      - name: Keep the previous marker for a failed E2E
+        if: github.ref == 'refs/heads/staging'
+        uses: actions/upload-artifact@v4
+        with:
+          name: previous-test-marker
+          path: ${{ runner.temp }}/previous-version.txt
+          if-no-files-found: error
 
       # §6, in order: the six packages, then checksums.txt, then the two scripts, then the marker.
       # A reader that receives a checksum always has the thing it describes; a script that can be
@@ -856,4 +929,74 @@ jobs:
             exit 1
           }
           echo "Gitee serves v$VERSION/checksums.txt byte for byte"
+
+  # **The smoke follows the publish, in the same run.** It runs on GitHub's macOS and Windows
+  # runners, so no machine of ours is involved. A failure keeps the pointer off the new build:
+  # `restore` puts the previous `_test/version.txt` back, because the updater reads that file.
+  e2e:
+    name: Staging E2E ${{ needs.build.outputs.release }} (${{ needs.build.outputs.version }})
+    needs: [ build, publish ]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    uses: ./.github/workflows/staging-e2e.yml
+    with:
+      release: ${{ needs.build.outputs.release }}
+      candidate: ${{ needs.build.outputs.version }}
+
+  restore:
+    name: Restore the previous _test marker
+    needs: [ build, publish, e2e ]
+    if: always() && needs.e2e.result == 'failure' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Take the previous marker
+        uses: actions/download-artifact@v4
+        with:
+          name: previous-test-marker
+          path: ${{ runner.temp }}/previous
+
+      - name: Install rclone
+        run: |
+          set -euo pipefail
+          if command -v rclone >/dev/null 2>&1; then exit 0; fi
+          for attempt in 1 2 3; do
+            if timeout 90 sudo apt-get update -qq && timeout 120 sudo apt-get install -y -qq rclone; then
+              exit 0
+            fi
+            echo "apt attempt $attempt of 3 failed; retrying in 10s"
+            sleep 10
+          done
+          echo "::error::could not install rclone in three attempts" >&2
+          exit 1
+
+      - name: Point rclone at the download bucket
+        env:
+          ACCESS_KEY_ID: ${{ secrets.OSS_DL_ACCESS_KEY_ID }}
+          ACCESS_KEY_SECRET: ${{ secrets.OSS_DL_ACCESS_KEY_SECRET }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$HOME/.config/rclone"
+          cat > "$HOME/.config/rclone/rclone.conf" <<EOF
+          [dl]
+          type = s3
+          provider = Alibaba
+          access_key_id = ${ACCESS_KEY_ID}
+          secret_access_key = ${ACCESS_KEY_SECRET}
+          endpoint = https://oss-cn-hangzhou.aliyuncs.com
+          EOF
+
+      - name: Put the marker back
+        run: |
+          set -euo pipefail
+          previous="$(cat "$RUNNER_TEMP/previous/previous-version.txt")"
+          if [ "$previous" = "none" ]; then
+            rclone deletefile --s3-no-check-bucket "dl:${OSS_BUCKET}/_test/version.txt" || true
+            echo "no earlier marker existed; removed the one this run wrote"
+          else
+            printf '%s\n' "$previous" > "$RUNNER_TEMP/version.txt"
+            rclone copyto --s3-no-check-bucket --s3-acl public-read \
+              --header-upload "Cache-Control: no-cache" \
+              "$RUNNER_TEMP/version.txt" "dl:${OSS_BUCKET}/_test/version.txt"
+            echo "restored the previous marker: $previous"
+          fi
 
