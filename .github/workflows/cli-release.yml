@@ -1009,6 +1009,10 @@ jobs:
       github.ref == 'refs/heads/staging' &&
       (github.event_name == 'push' || inputs.e2e != 'skip')
     uses: ./.github/workflows/staging-e2e.yml
+    # The smoke authenticates against staging. `STAGING_API_KEY` lives on the
+    # `staging` Environment; a called workflow sees no secrets unless the caller
+    # passes them, and an environment secret is not an exception.
+    secrets: inherit
     with:
       release: ${{ needs.build.outputs.release }}
       candidate: ${{ needs.build.outputs.version }}
