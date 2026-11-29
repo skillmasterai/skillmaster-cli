@@ -57,9 +57,9 @@ concurrency:
   group: >-
     cli-release-${{ (github.event_name == 'workflow_dispatch' ||
                      github.ref == 'refs/heads/staging' ||
-                     contains(github.ref, '-test')) ? 'test' :
-                    (contains(github.ref, '-beta') ? 'beta' :
-                     (contains(github.ref, '-rc') ? 'rc' : 'live')) }}
+                     contains(github.ref, '-test')) && 'test' ||
+                   (contains(github.ref, '-beta') && 'beta' ||
+                    (contains(github.ref, '-rc') && 'rc' || 'live')) }}
   cancel-in-progress: false
 
 
@@ -82,7 +82,7 @@ jobs:
     # `staging-cli`: no reviewer and its own key (ADR 0255). Live and beta keep `release`.
     environment: >-
       ${{ (github.ref == 'refs/heads/staging' || contains(github.ref, '-test') ||
-          github.event_name == 'workflow_dispatch') ? 'staging-cli' : 'release' }}
+          github.event_name == 'workflow_dispatch') && 'staging-cli' || 'release' }}
     # `id-token` is what lets cosign sign with the workflow's own OIDC identity and what
     # `actions/attest-build-provenance` turns into a build-provenance attestation;
     # `attestations: write` is where that attestation is stored.
@@ -448,7 +448,7 @@ jobs:
     # this choice is about the signing key, not about who may write.
     environment: >-
       ${{ (github.ref == 'refs/heads/staging' || contains(github.ref, '-test') ||
-          github.event_name == 'workflow_dispatch') ? 'staging-cli' : 'release' }}
+          github.event_name == 'workflow_dispatch') && 'staging-cli' || 'release' }}
     # Creating the GitHub Release that mirrors these bytes needs to write to the repository; that is
     # the only repository write this job performs, and it is scoped to this job.
     permissions:
