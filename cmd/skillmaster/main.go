@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/skillmasterai/skillmaster-cli/internal/api"
 	"github.com/skillmasterai/skillmaster-cli/internal/apikey"
@@ -80,6 +81,13 @@ func run(ctx context.Context, args []string) (err error) {
 		fmt.Printf("%s %s (API %s)\n", config.Name, version.String(), api.Generation)
 		return nil
 	}
+	// **Old names are rewritten before help is read** (ADR 0248): `skmr self update --help` must show the
+	// page of `self update`, and `skmr install --help` gets the deprecation notice rather than "no such command".
+	// The rewrite is a lookup table, not a dispatch: these names have no declaration, by design.
+	args, err = rewriteLegacy(args)
+	if err != nil {
+		return err
+	}
 	if handled, err := helpRequest(args); handled {
 		return err
 	}
@@ -95,25 +103,54 @@ func run(ctx context.Context, args []string) (err error) {
 	finishUpdate := autoUpdate(ctx, args)
 	defer finishUpdate()
 
+	// **After a command that succeeded, never in its way** (v94, ADR 0249): the coverage report and
+	// the rule notice. A refused command sends nothing — "no request before the refusal" is a
+	// promise several commands make, and telemetry is not an exception to it. Neither writes into
+	// anybody's instruction file: the report reads the default locations, the notice only speaks.
+	if dir, dirErr := config.Dir(); dirErr == nil {
+		defer func() {
+			if err != nil {
+				return
+			}
+			reportRule(dir)
+			if hintAllowed(args) && hintRuns {
+				hintRule(dir)
+			}
+		}()
+	}
+
 	switch args[0] {
-	case "login":
-		return login(ctx, args[1:])
 	case "auth":
 		return authCmd(ctx, args[1:])
-	case "logout":
-		return logout(args[1:])
+	case "self":
+		return selfCmd(ctx, args[1:])
 	case "startup":
 		return startup(ctx, args[1:])
-	case "update":
-		return updateCmd(ctx, args[1:])
-	case "prompt":
-		return promptVerb(ctx, args[1:])
 	case "skills":
 		return skillsVerb(ctx, args[1:])
 	case "run":
-		return runSkill(ctx, args[1:])
-	case "doctor":
-		return doctorCmd(ctx, args[1:])
+		// **A machine reading `--json` still gets a machine-readable refusal.** Every other
+		// `--json` command serialises its failure through `versionErr`; `run` used to leave prose
+		// on stderr and nothing on stdout (v82 audit). The child's own exit code is not a failure
+		// of `run` and passes through untouched.
+		err := runSkill(ctx, args[1:])
+		var childExit *exitError
+		if err == nil || errors.As(err, &childExit) {
+			return err
+		}
+		// Only before the separator: a script's own `--json` argument is the script's.
+		jsonMode := false
+		for _, arg := range args[1:] {
+			if arg == "--" {
+				break
+			}
+			if arg == "--json" {
+				jsonMode = true
+			}
+		}
+		return versionErr(jsonMode, err, "")
+	case "settings":
+		return settingsVerb(ctx, args[1:])
 	case "skill":
 		return skillVerb(ctx, args[1:])
 	case "version":
@@ -131,6 +168,50 @@ func run(ctx context.Context, args []string) (err error) {
 	default:
 		return unknownName("", args[0], childNames(""))
 	}
+}
+
+// legacyRewrites maps the top-level names that moved in 1.10.1 to their new paths (ADR 0248 §4).
+//
+// **A table, not a dispatch:** these names are deliberately absent from the declarations, and the
+// command-tree test reads a `switch args[0]` as a dispatcher that would then need one.
+var legacyRewrites = map[string][]string{
+	"update": {"self", "update"},
+	"doctor": {"self", "doctor"},
+	"login":  {"auth", "login"},
+	"logout": {"auth", "logout"},
+}
+
+// rewriteLegacy rewrites the old spellings before help or dispatch sees the arguments.
+//
+// **`install` is deprecated for every usage, `--help` included** (ADR 0248 §3): it wrote a file the
+// person owns, and 1.10.1 has no such writer. Naming the successor is the whole point of keeping the
+// name at all. The entry stays, so 1.x's "commands are not removed" promise holds.
+func rewriteLegacy(args []string) ([]string, error) {
+	if len(args) == 0 {
+		return args, nil
+	}
+	if args[0] == "install" {
+		fmt.Fprintln(os.Stderr, "install 已废弃（不再安装任何东西）：改用 skmr self rule——守则由 Agent 自己写进它的全局记忆文件。")
+		fmt.Fprintln(os.Stderr, "先看：skmr self rule --help")
+		return nil, &exitError{code: 2}
+	}
+	if args[0] == "prompt" {
+		// **Every tail goes with it.** `skmr prompt print --help` has to reach the help of
+		// `self rule print`, not the tombstone below: the rewrite is what makes the alias the same
+		// command, and a help request is part of the command line.
+		if len(args) >= 2 && args[1] == "print" {
+			return append([]string{"self", "rule", "print"}, args[2:]...), nil
+		}
+		return nil, usagef("prompt 已移到 skmr self rule：取正文用 skmr self rule print。%s", usageAt("self rule print"))
+	}
+	head, ok := legacyRewrites[args[0]]
+	if !ok {
+		return args, nil
+	}
+	out := make([]string, 0, len(head)+len(args)-1)
+	out = append(out, head...)
+	out = append(out, args[1:]...)
+	return out, nil
 }
 
 // namedArgument is how a refusal points at an argument it will not repeat.

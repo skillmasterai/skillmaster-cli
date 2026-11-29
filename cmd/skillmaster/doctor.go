@@ -15,6 +15,7 @@ import (
 	"github.com/skillmasterai/skillmaster-cli/internal/agentconfig"
 	"github.com/skillmasterai/skillmaster-cli/internal/config"
 	"github.com/skillmasterai/skillmaster-cli/internal/credentials"
+	"github.com/skillmasterai/skillmaster-cli/internal/rule"
 	"github.com/skillmasterai/skillmaster-cli/internal/sandbox"
 )
 
@@ -31,12 +32,14 @@ func doctorCmd(ctx context.Context, args []string) error {
 	if fix {
 		return doctorFix(undo, dryRun)
 	}
-	fmt.Println("SkillMaster 自检")
+	fmt.Println("SkillMaster AI 自检")
 
 	var problems []string
 	report := func(name, state, detail string) {
 		fmt.Printf("  %-10s %-4s %s\n", name, state, detail)
-		if state != "ok" {
+		// **"信息" is a state the person chose, not a fault.** A refusal is meant to be quiet; listing
+		// it under "没通过" would read as "the CLI is broken" right after the CLI obeyed them.
+		if state != "ok" && state != "信息" {
 			problems = append(problems, name)
 		}
 	}
@@ -111,6 +114,12 @@ func doctorCmd(ctx context.Context, args []string) error {
 		report("技能目录", "ok", skillsDir)
 	}
 
+	// 4.5 The rule: how many recorded files still carry it, never a path or a file's contents
+	// (ADR 0242). The internal default table is for reporting and is never printed here.
+	if stateErr == nil {
+		reportRuleState(stateDir, report)
+	}
+
 	// 5. Network: one request, three seconds. Reaching the server at all is what matters; a 404
 	// means the name resolves and something answers.
 	report("网络", networkState(ctx, server), server)
@@ -130,6 +139,22 @@ func doctorCmd(ctx context.Context, args []string) error {
 		report("沙箱", "ok", "客户端没有自报")
 	}
 
+	// 7. The command itself: whether `skmr` can be typed as a bare word here.
+	//
+	// **This is the line that answers "装好了，可新会话里说找不到".** Windows records the new
+	// directory in the user PATH, but a process keeps the environment it started with: a session
+	// inherits from its parent, not from the registry, so an agent host that was already running
+	// when the install finished hands every session it spawns the old PATH. Reporting whether
+	// *this* process can find the command says which of the two states the reader is in.
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		if dirOnPath(dir, os.Getenv("PATH")) {
+			report("命令", "ok", "PATH 里有 "+dir)
+		} else {
+			report("命令", "注意", dir+" 不在 PATH 里：当前会话用完整路径，新会话要重开终端或重启所在的应用")
+		}
+	}
+
 	if env.Sandboxed || config.DirNote() != "" || len(problems) > 0 {
 		printSandboxConfig(env.Client, stateDir, cacheRoot)
 	}
@@ -137,6 +162,41 @@ func doctorCmd(ctx context.Context, args []string) error {
 		fmt.Printf("\n有 %d 项没通过：%s\n", len(problems), strings.Join(problems, "、"))
 	}
 	return nil
+}
+
+// reportRuleState prints which clients this machine has and whether they carry the current rule,
+// with no path and no content.
+//
+// **It reads the same detection the report does** (ADR 0249): the two answers must agree, and the
+// "recorded files" view went with the ledger.
+func reportRuleState(dir string, report func(name, state, detail string)) {
+	st, _, stateErr := rule.LoadLocalState(dir)
+	if stateErr == nil && st.Declined {
+		report("守则", "信息", "已拒绝守则更新（skmr self rule decline）；要重新写：skmr self rule print，先问用户")
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		report("守则", "注意", "读不到用户主目录，没法检查默认位置")
+		return
+	}
+	detections := rule.Detect(home)
+	if len(detections) == 0 {
+		report("守则", "注意", "没有检测到已知客户端的全局记忆文件；让 Agent 先问用户，再取 skmr self rule print 写进它自己的文件")
+		return
+	}
+	present := 0
+	for _, detection := range detections {
+		if detection.Present {
+			present++
+		}
+	}
+	detail := fmt.Sprintf("检测到 %d 个客户端：%d 个有当前守则", len(detections), present)
+	if present == len(detections) {
+		report("守则", "ok", detail)
+		return
+	}
+	report("守则", "注意", detail+"；让 Agent 先问用户，再取 skmr self rule print 写进它自己的文件，用 skmr self rule check <路径> 回读")
 }
 
 // parseDoctorArgs reads the three flags --fix takes. `--undo` and `--dry-run` only mean something
@@ -181,11 +241,11 @@ func doctorFix(undo, dryRun bool) error {
 	changes := agentconfig.Apply(want, undo, dryRun)
 	switch {
 	case dryRun:
-		fmt.Println("SkillMaster 沙箱白名单（只预览，不落盘）")
+		fmt.Println("SkillMaster AI 沙箱白名单（只预览，不落盘）")
 	case undo:
-		fmt.Println("SkillMaster 沙箱白名单（撤销）")
+		fmt.Println("SkillMaster AI 沙箱白名单（撤销）")
 	default:
-		fmt.Println("SkillMaster 沙箱白名单")
+		fmt.Println("SkillMaster AI 沙箱白名单")
 	}
 	for _, change := range changes {
 		fmt.Printf("  %-14s %s\n", change.Client, describeChange(change, undo, dryRun))
@@ -230,12 +290,12 @@ func doctorFix(undo, dryRun bool) error {
 	}
 	if failed > 0 {
 		if !undo {
-			fmt.Println("在你自己的终端里跑一次：skmr doctor --fix（沙箱里通常写不了这些配置文件）")
+			fmt.Println("在你自己的终端里跑一次：skmr self doctor --fix（沙箱里通常写不了这些配置文件）")
 		}
 		return fixFailure(failed)
 	}
 	if !undo && !dryRun && anyChanged(changes) {
-		fmt.Println("重启这些客户端后生效。要撤销：skmr doctor --fix --undo")
+		fmt.Println("重启这些客户端后生效。要撤销：skmr self doctor --fix --undo")
 	}
 	return nil
 }
@@ -249,10 +309,10 @@ func printUndoSummary(dryRun bool, removed int) {
 	case removed == 0:
 		fmt.Println("没有可撤销的条目。")
 	case dryRun:
-		fmt.Printf("将会撤销与 SkillMaster 写入值完全一致的条目（实际未改动）。"+
+		fmt.Printf("将会撤销与 SkillMaster AI 写入值完全一致的条目（实际未改动）。"+
 			"纯字符串条目无法区分来源，同值条目也会被移除；WorkBuddy 的域名规则按 id 以 %s- 开头识别。\n", config.LegacyName)
 	default:
-		fmt.Printf("已撤销与 SkillMaster 写入值完全一致的条目（WorkBuddy 的域名规则按 id 以 %s- 开头识别）。"+
+		fmt.Printf("已撤销与 SkillMaster AI 写入值完全一致的条目（WorkBuddy 的域名规则按 id 以 %s- 开头识别）。"+
 			"纯字符串条目无法区分来源，同值条目也会被移除；"+
 			"为放行而打开的开关（allowLocalBinding、networkAccess、sandbox_mode）与可能留下的空数组不会还原（ADR 0186）。\n", config.LegacyName)
 	}
@@ -290,7 +350,7 @@ func fixFailure(failed int) error {
 
 // codexWorkspaceWarning says what the old Codex switch actually widens. **`workspace-write` is the
 // workspace, not the state directory**: `writable_roots` adds the state directory on top, so a
-// person who read "the SkillMaster folder" must see that the project becomes writable too.
+// person who read "the SkillMaster AI folder" must see that the project becomes writable too.
 // `--undo` removes arrays but does not restore the mode (ADR 0186 §后果).
 func codexWorkspaceWarning(changes []agentconfig.Change, dryRun bool) {
 	for _, change := range changes {
@@ -310,14 +370,14 @@ func codexWorkspaceWarning(changes []agentconfig.Change, dryRun bool) {
 			verb = "这次打开成了"
 		}
 		fmt.Printf("Codex 旧式：sandbox_mode %sworkspace-write，Codex 的工作区本身可写，"+
-			"不只是 SkillMaster 的状态目录；--undo 不还原这个开关。\n", verb)
+			"不只是 SkillMaster AI 的状态目录；--undo 不还原这个开关。\n", verb)
 		return
 	}
 }
 
 // geminiContainerNote keeps "written" from reading as "writable". On Linux the container sandbox
 // mounts `allowedPaths` read-only; writing the key there does not let the credential be saved, and
-// without this sentence the person would read the failure as a SkillMaster bug.
+// without this sentence the person would read the failure as a SkillMaster AI bug.
 func geminiContainerNote(changes []agentconfig.Change, dryRun bool) {
 	// The read-only mount is Linux-container behaviour; macOS uses Seatbelt and the sentence
 	// would be false there.
@@ -539,6 +599,28 @@ func writableDir(dir string) error {
 		return err
 	}
 	return probe.Close()
+}
+
+// dirOnPath answers "can a bare command name in dir be found from this PATH". Windows paths are
+// case-insensitive; a POSIX one is not, so folding is applied only where the filesystem does it.
+func dirOnPath(dir, path string) bool {
+	want := filepath.Clean(dir)
+	for _, entry := range filepath.SplitList(path) {
+		if entry == "" {
+			continue
+		}
+		got := filepath.Clean(entry)
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(got, want) {
+				return true
+			}
+			continue
+		}
+		if got == want {
+			return true
+		}
+	}
+	return false
 }
 
 func isDir(path string) bool {
