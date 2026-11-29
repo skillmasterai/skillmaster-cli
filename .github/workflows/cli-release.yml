@@ -499,12 +499,18 @@ jobs:
       # bytes are the same, and there is no reason to publish a second candidate for it.
       - name: Resolve the pre-release commit
         id: pre
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha="$GITHUB_SHA"
-          read -r _ p1 p2 <<< "$(git rev-list --parents -n 1 "$GITHUB_SHA")" || true
-          if [ -n "${p2:-}" ] && [ "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$(git rev-parse "$p2^{tree}")" ]; then
-            sha="$p2"
+          parents="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq '.parents[].sha')"
+          set -- $parents
+          if [ "$#" -ge 2 ]; then
+            second="$2"
+            tree_here="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)"
+            tree_there="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$second" --jq .tree.sha)"
+            if [ "$tree_here" = "$tree_there" ]; then sha="$second"; fi
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
