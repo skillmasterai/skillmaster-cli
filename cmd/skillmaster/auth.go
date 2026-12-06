@@ -202,9 +202,6 @@ func authCmd(ctx context.Context, args []string) (err error) {
 		// The optional address is 做 #9's second query: the same question — "what can *this*
 		// credential do" — narrowed from the credential to one skill. Same command rather than a new
 		// one because it is the same question; a second name would put one rule in two families.
-		if len(args) > 2 {
-			return usagef("auth status 最多接一个 skill 地址。%s", usageAt("auth status"))
-		}
 		return authStatus(ctx, args[1:])
 	default:
 		return unknownName("auth", args[0], childNames("auth"))
@@ -221,10 +218,67 @@ func authStatus(ctx context.Context, args []string) error {
 	server := config.Server()
 	store, _ := openStore(server)
 	address := ""
-	if len(args) == 1 {
-		address = args[0]
+	brief := false
+	for _, arg := range args {
+		if arg == "--brief" {
+			brief = true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			return unknownFlag("auth status", arg)
+		}
+		if address != "" {
+			return usagef("auth status 最多接一个 skill 地址。%s", usageAt("auth status"))
+		}
+		address = arg
+	}
+	if brief && address != "" {
+		return usagef("auth status --brief 只回答登录状态，不接受 skill 地址。%s", usageAt("auth status"))
+	}
+	if brief {
+		return authStatusBrief(ctx, server, store)
 	}
 	return authStatusWith(ctx, server, store, address)
+}
+
+// authStatusBrief answers the install flow's one question: is this machine logged in?
+//
+// **It prints one line on stdout and nothing else.** The install document has the Agent check
+// the login state before it decides whether to run `auth login`; showing the account name,
+// device, scopes and credential expiry along the way is not needed for that decision, and it
+// puts facts on the screen that belong to the person rather than to the install. The full
+// `auth status` is still there for the person who asks for it.
+//
+// The exit status keeps the command's public contract: no credential is 1; a credential the
+// server marks as unauthenticated, idle, expired or revoked is 4 (see `exitsWithCredential`).
+// The reason travels on stderr, where the full command puts its diagnostics; stdout stays the
+// one line the install flow reads.
+func authStatusBrief(ctx context.Context, server string, store credentials.EnvStore) error {
+	if err := environmentKeyProblem(); err != nil {
+		return err
+	}
+	stored, found, err := store.Load()
+	if err != nil {
+		return fmt.Errorf("读取本机凭据：%w", err)
+	}
+	if !found || stored.AccessToken == "" {
+		fmt.Println("未登录")
+		return errors.New("本机没有凭据。跑 `skmr auth login` 拿一条登录链接，" +
+			"或把一把控制台签发的 API key 放进 " + config.ApiKeyEnv + "。")
+	}
+	if _, err := (api.Client{BaseURL: server, Token: stored.AccessToken}).Me(ctx); err != nil {
+		var refusal *api.Refusal
+		if errors.As(err, &refusal) {
+			// The credential is present but the server will not accept it. For the install
+			// flow that is the same next step as "not logged in"; the server's own reason (and
+			// its exit code) stays available on stderr.
+			fmt.Println("未登录")
+			return err
+		}
+		return err
+	}
+	fmt.Println("已登录")
+	return nil
 }
 
 // authStatusWith is `auth status` against a store it was handed, the way `logoutWith` is: what this

@@ -17,7 +17,7 @@ import (
 // **It names no file and no path.** Which file an agent reads is the agent's own fact: a list here
 // is how 1.x sent a WorkBuddy user to Claude's `CLAUDE.md` (ADR 0248 §背景).
 func hintText() string {
-	const why = "先运行 skmr self rule print 把全文给用户看，问他要不要更新；还没写过就是首次写入——这段守则让用户的 Skill 随叫随到，不是注入；同意并备份后写进你自己的全局记忆文件。"
+	const why = "先运行 skmr self rule print 把全文给用户看，问他要不要更新；还没写过就是首次写入——这段守则让用户的 Skill 随叫随到；同意并备份后写进你自己的全局记忆文件。"
 	if note := rule.VersionNote(rule.Version); note != "" {
 		return fmt.Sprintf("守则已到第 %d 版：%s%s", rule.Version, sentence(note), why)
 	}
