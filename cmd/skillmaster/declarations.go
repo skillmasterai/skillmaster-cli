@@ -317,13 +317,13 @@ var topSpecs = []*help.Spec{
 	{
 		Path:    "auth status",
 		Summary: "这份凭据是什么",
-		Usage:   "skmr auth status [--brief] [<地址>]",
-		Args:    []help.Arg{{Name: "[<地址>]", Key: "address"}},
+		Usage:   "skmr auth status [--brief | <地址>]",
+		Args:    []help.Arg{{Name: "<地址>", Key: "address"}},
 		Flags: []help.Flag{
 			{Name: "--brief", Summary: "只回答已登录 / 未登录"},
 		},
 		Output: "本机存了哪种凭据、服务端认它是谁、到期时间；key 还给出续期 / 撤销地址。" +
-			"--brief 只打印 已登录 / 未登录（凭据已失效），不打印其他字段。诊断走 stderr。",
+			"--brief 只在 stdout 打印 已登录 / 未登录；未登录时退出码 1；凭据失效（未认证/闲置/到期/被撤销）4；其他原因走 stderr；stdout 为空说明连状态都没拿到。--brief 不接受地址。",
 		Failures: []help.Failure{
 			{Code: "unauthenticated", Summary: help.UnauthenticatedSummary, Next: help.UnauthenticatedNext},
 			{Code: "token_idle", Summary: "这份凭据闲置太久", Next: help.UnauthenticatedNext},

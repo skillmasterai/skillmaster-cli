@@ -55,6 +55,17 @@ var defaultInstructionFiles = []struct {
 	{Agent: "cursor", Paths: func(home string) ([]string, string) {
 		return []string{filepath.Join(home, ".cursor", "rules", "*.mdc")}, ""
 	}},
+	// **QwenWork (千问办公) writes its work manual under `awareness/main`.** The CN build uses
+	// `~/.qwenworkcn`, the international build `~/.qwenwork`; both have the same tail. Measured on
+	// the Windows install run, 2026-12-07: the app wrote the rule to the CN path and `self rule
+	// check` read it back as 「当前」. The international path is from the official docs; it has
+	// the same tail but has not been measured on a real install here.
+	{Agent: "qwenwork", Paths: func(home string) ([]string, string) {
+		return []string{
+			filepath.Join(home, ".qwenworkcn", "awareness", "main", "AGENTS.md"),
+			filepath.Join(home, ".qwenwork", "awareness", "main", "AGENTS.md"),
+		}, ""
+	}},
 }
 
 // workbuddyDir is where WorkBuddy keeps its local memory files.
