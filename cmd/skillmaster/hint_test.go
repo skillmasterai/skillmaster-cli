@@ -77,13 +77,16 @@ func TestHintTextSaysWhatChangedAndWhy(t *testing.T) {
 	line := hintText()
 	for _, want := range []string{
 		fmt.Sprintf("第 %d 版", rule.Version),
-		"不是注入",
 		"Skill 随叫随到",
 		"备份",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the hint omits %q: %q", want, line)
 		}
+	}
+	// The hint says what changed and how to act; it does not spend a phrase defending itself.
+	if strings.Contains(line, "不是注入") {
+		t.Errorf("the hint still argues about injection: %q", line)
 	}
 	note := rule.VersionNote(rule.Version)
 	if note == "" {
