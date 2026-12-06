@@ -141,7 +141,7 @@ CGO_ENABLED=0                      静态链接，Alpine 这类 musl 环境不�
 
 **原地写没有原子性**：`cp` / `Copy-Item` 一开始写就截断目标，进程被杀、沙箱超时或磁盘满会留下半截二进制，且没有备份；`install.sh` 的 `INT`/`TERM` trap 会提示重跑安装（`install.ps1` 没有 trap）。staged 退路只在复制返回失败时触发，覆盖不了「复制进程被杀」。
 
-**第 8 步只有 macOS / Linux 的 `install.sh` 有**（v62，[ADR 0186](../docs/decisions/0186-the-cli-writes-a-narrow-sandbox-allowlist.md)）：检测到带沙箱配置的 AI 工具时，只打印会改什么与 `--dry-run` / `--fix` / `--undo` 命令，**不读终端、不写配置**；agent 在跑安装时先用 `AskUserQuestion` 问用户，同意后运行 `"$INSTALL_DIR/skmr" self doctor --fix`（打印时带引号，路径含空格也能直接执行），人在终端运行这条命令即视为同意。收尾顺序：**守则这一步先于登录，且不需要登录**：要求 Agent 先原样说给用户「让 Skill 随叫随到」的收益（没说过不弹选项卡），再给全文、征得同意并备份后，把 `self rule print` 的 stdout 写进用户或 Agent 指定的路径，回读用 `self rule check <路径>`，要看到「当前」；选「先不用」则运行 `self rule decline`。之后打印 `auth status`；退出码 1 时运行 `auth login`，把链接交给用户批准。新人引导可选，运行 `skmr startup`。Windows 的 `install.ps1` 暂不做第 8 步，装完用它的绝对路径手动跑 `self doctor --fix`，再走同样的守则步骤与 `auth status`。
+**第 8 步只有 macOS / Linux 的 `install.sh` 有**（v62，[ADR 0186](../docs/decisions/0186-the-cli-writes-a-narrow-sandbox-allowlist.md)）：检测到带沙箱配置的 AI 工具时，只打印会改什么与 `--dry-run` / `--fix` / `--undo` 命令，**不读终端、不写配置**；agent 在跑安装时先用 `AskUserQuestion` 问用户，同意后运行 `"$INSTALL_DIR/skmr" self doctor --fix`（打印时带引号，路径含空格也能直接执行），人在终端运行这条命令即视为同意。收尾顺序：**先确认登录，再讲守则**（写守则本身不需要登录）。登录用 `auth status --brief`：stdout 只有「已登录 / 未登录」，未登录时退出码 1，凭据失效（未认证/闲置/到期/被撤销）4；要看账号详情时由用户自己运行全量 `auth status`。守则这一步：说明收益与写入位置，**不要求原样复述、不强制选项卡**；给全文、征得同意并备份后，把 `self rule print` 的 stdout 写进用户或 Agent 指定的路径，回读 `self rule check <路径>` 要看到「当前」；用户拒绝则运行 `self rule decline`。新人引导**问一次**，用户不想走就停，不要强制。Windows 的 `install.ps1` 暂不做第 8 步，装完用它的绝对路径手动跑 `self doctor --fix`，再走同样的登录、守则与引导步骤。
 
 **用法**：
 

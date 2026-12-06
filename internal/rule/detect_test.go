@@ -100,6 +100,15 @@ func TestDetectFallsBackToTheWorkBuddyRoot(t *testing.T) {
 	}
 }
 
+func TestDetectReadsTheQwenWorkManual(t *testing.T) {
+	home := isolatedClients(t)
+	write(t, filepath.Join(home, ".qwenworkcn", "awareness", "main", "AGENTS.md"), Block())
+	qwen, ok := detectionFor(t, Detect(home), "qwenwork")
+	if !ok || !qwen.Present {
+		t.Fatalf("qwenwork = %+v, ok = %v; want the CN work manual counted", qwen, ok)
+	}
+}
+
 func TestDetectCountsACursorRuleOnlyWhenItIsReadable(t *testing.T) {
 	home := isolatedClients(t)
 	write(t, filepath.Join(home, ".cursor", "rules", "ignored.mdc"), Block())

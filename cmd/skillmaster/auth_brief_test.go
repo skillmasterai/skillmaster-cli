@@ -40,8 +40,8 @@ func TestAuthStatusBriefPrintsOnlyTheLoginState(t *testing.T) {
 		out := captureStdout(t, func() {
 			err = authStatusBrief(context.Background(), server.URL, store)
 		})
-		if err != nil {
-			t.Fatalf("authStatusBrief: %v", err)
+		if err == nil {
+			t.Fatal("authStatusBrief returned nil; the install flow must see exit 1 for no credential")
 		}
 		if got := strings.TrimSpace(out); got != "未登录" {
 			t.Fatalf("brief output = %q, want only 未登录", got)
@@ -63,11 +63,14 @@ func TestAuthStatusBriefPrintsOnlyTheLoginState(t *testing.T) {
 		out := captureStdout(t, func() {
 			err = authStatusBrief(context.Background(), refused.URL, store)
 		})
-		if err != nil {
-			t.Fatalf("authStatusBrief: %v", err)
+		if err == nil {
+			t.Fatal("authStatusBrief returned nil; a refused credential must keep exit 4")
 		}
-		if got := strings.TrimSpace(out); got != "未登录（凭据已失效）" {
-			t.Fatalf("brief output = %q, want only 未登录（凭据已失效）", got)
+		if got := strings.TrimSpace(out); got != "未登录" {
+			t.Fatalf("brief output = %q, want only 未登录", got)
+		}
+		if code := refusalCode(err); code != "token_expired" {
+			t.Fatalf("refusal code = %q, want token_expired", code)
 		}
 	})
 }
