@@ -221,10 +221,61 @@ func authStatus(ctx context.Context, args []string) error {
 	server := config.Server()
 	store, _ := openStore(server)
 	address := ""
-	if len(args) == 1 {
-		address = args[0]
+	brief := false
+	for _, arg := range args {
+		if arg == "--brief" {
+			brief = true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			return unknownFlag("auth status", arg)
+		}
+		if address != "" {
+			return usagef("auth status 最多接一个 skill 地址。%s", usageAt("auth status"))
+		}
+		address = arg
+	}
+	if brief && address != "" {
+		return usagef("auth status --brief 只回答登录状态，不接受 skill 地址。%s", usageAt("auth status"))
+	}
+	if brief {
+		return authStatusBrief(ctx, server, store)
 	}
 	return authStatusWith(ctx, server, store, address)
+}
+
+// authStatusBrief answers the install flow's one question: is this machine logged in?
+//
+// **It prints one line and nothing else.** The install document has the Agent check the login
+// state before it decides whether to run `auth login`; showing the account name, device, scopes
+// and credential expiry along the way is not needed for that decision, and it puts facts on the
+// screen that belong to the person rather than to the install. The full `auth status` is still
+// there for the person who asks for it.
+func authStatusBrief(ctx context.Context, server string, store credentials.EnvStore) error {
+	if err := environmentKeyProblem(); err != nil {
+		return err
+	}
+	stored, found, err := store.Load()
+	if err != nil {
+		return fmt.Errorf("读取本机凭据：%w", err)
+	}
+	if !found || stored.AccessToken == "" {
+		fmt.Println("未登录")
+		return nil
+	}
+	if _, err := (api.Client{BaseURL: server, Token: stored.AccessToken}).Me(ctx); err != nil {
+		var refusal *api.Refusal
+		if errors.As(err, &refusal) {
+			// The credential is present but the server will not accept it. For the install
+			// flow that is the same next step as "not logged in"; the full command keeps the
+			// server's own code for anyone who runs it.
+			fmt.Println("未登录（凭据已失效）")
+			return nil
+		}
+		return err
+	}
+	fmt.Println("已登录")
+	return nil
 }
 
 // authStatusWith is `auth status` against a store it was handed, the way `logoutWith` is: what this

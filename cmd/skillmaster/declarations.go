@@ -317,9 +317,13 @@ var topSpecs = []*help.Spec{
 	{
 		Path:    "auth status",
 		Summary: "这份凭据是什么",
-		Usage:   "skmr auth status [<地址>]",
+		Usage:   "skmr auth status [--brief] [<地址>]",
 		Args:    []help.Arg{{Name: "[<地址>]", Key: "address"}},
-		Output:  "本机存了哪种凭据、服务端认它是谁、到期时间；key 还给出续期 / 撤销地址。诊断走 stderr。",
+		Flags: []help.Flag{
+			{Name: "--brief", Summary: "只回答已登录 / 未登录"},
+		},
+		Output: "本机存了哪种凭据、服务端认它是谁、到期时间；key 还给出续期 / 撤销地址。" +
+			"--brief 只打印 已登录 / 未登录（凭据已失效），不打印其他字段。诊断走 stderr。",
 		Failures: []help.Failure{
 			{Code: "unauthenticated", Summary: help.UnauthenticatedSummary, Next: help.UnauthenticatedNext},
 			{Code: "token_idle", Summary: "这份凭据闲置太久", Next: help.UnauthenticatedNext},
@@ -327,7 +331,7 @@ var topSpecs = []*help.Spec{
 			{Code: "token_revoked", Summary: "这份凭据已被结束", Next: help.UnauthenticatedNext},
 			{Code: "account_suspended", Summary: "账号已被停用", Next: "联系管理员"},
 		},
-		Examples: []string{"skmr auth status", "skmr auth status skillmaster/skillmaster-startup"},
+		Examples: []string{"skmr auth status", "skmr auth status --brief"},
 		Parent:   "auth",
 		Exits:    exitsWithCredential,
 	},
