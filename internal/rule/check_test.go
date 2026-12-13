@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/skillmasterai/skillmaster-cli/internal/prompt"
 )
 
 func write(t *testing.T, path string, content []byte) {
@@ -38,7 +40,7 @@ func TestCheckPathAnswersTheSixStates(t *testing.T) {
 	cases := []struct{ name, path, want, detail string }{
 		{"current", current, "present", ""},
 		{"legacy", stale, "legacy", "旧版守则"},
-		{"edited", edited, "modified", "守则被改过"},
+		{"edited", edited, "modified", "无法判断"},
 		{"never had the rule", notes, "absent", "没有 SkillMaster 守则"},
 		{"no frontmatter", mdc, "ignored", "frontmatter"},
 		{"frontmatter", frontmatter, "present", ""},
@@ -188,6 +190,228 @@ func TestCheckPathRefusesASymlink(t *testing.T) {
 	}
 	if state, _ := CheckPath(link); state != "unmanaged" {
 		t.Errorf("state = %q, want unmanaged", state)
+	}
+}
+
+// **The point of the line diff.** A v4 file is told exactly one thing: replace the search sentence.
+// The other four lines are not repeated, and the v3 login rewrite is not re-offered.
+func TestCheckFileTellsV4WhatToChange(t *testing.T) {
+	v4, ok := prompt.Text(4)
+	if !ok {
+		t.Fatal("version 4 is not embedded")
+	}
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(v4))
+	result := CheckFile(path)
+	if result.State != "legacy" || result.BaseVersion != 4 {
+		t.Fatalf("result = %+v, want legacy at v4", result)
+	}
+	if len(result.Changes) != 1 {
+		t.Fatalf("changes = %+v, want one", result.Changes)
+	}
+	change := result.Changes[0]
+	if change.Kind != "modified" || !strings.Contains(change.New, "skmr skill invoke") {
+		t.Errorf("change = %+v, want the search line rewritten", change)
+	}
+	if !strings.Contains(change.Old, "开始任何任务前") {
+		t.Errorf("change.Old = %q, want the v4 search line", change.Old)
+	}
+}
+
+// **A line the person rewrote is skipped, not overwritten or duplicated.** The file keeps its own
+// sentence; the agent is told the update could not find the old one.
+func TestCheckFileSkipsAUserEditedLine(t *testing.T) {
+	v4, _ := prompt.Text(4)
+	edited := strings.Replace(v4, "没有查到就按常规继续。", "我自己的下一步。", 1)
+	if edited == v4 {
+		t.Fatal("the test did not change the search line")
+	}
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(edited))
+	result := CheckFile(path)
+	if result.State != "legacy" || result.BaseVersion != 4 {
+		t.Fatalf("result = %+v, want legacy at v4", result)
+	}
+	if len(result.Changes) != 1 || result.Changes[0].Kind != "skipped" {
+		t.Errorf("changes = %+v, want one skipped line", result.Changes)
+	}
+}
+
+// **A v2 file is told about everything after it** — the login line (once, in its final spelling)
+// and the search line — while a deleted line is never one of them.
+func TestCheckFileGivesAV2FileEveryLaterChange(t *testing.T) {
+	v2, _ := prompt.Text(2)
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(v2))
+	result := CheckFile(path)
+	if result.State != "legacy" || result.BaseVersion != 2 {
+		t.Fatalf("result = %+v, want legacy at v2", result)
+	}
+	if len(result.Changes) != 2 {
+		t.Fatalf("changes = %+v, want two (login and search)", result.Changes)
+	}
+	var loginAdded, search bool
+	for _, change := range result.Changes {
+		if change.Kind == "added" && strings.Contains(change.New, "`skmr auth login`") {
+			loginAdded = true
+		}
+		if change.Kind == "modified" && strings.Contains(change.New, "skmr skill invoke") {
+			search = true
+		}
+	}
+	if !loginAdded || !search {
+		t.Errorf("changes = %+v, want the final login line added and the search line", result.Changes)
+	}
+}
+
+// **The login chain is one skip, not two.** A v2 file with an edited login line would otherwise be
+// told to skip the v3 spelling and the v4 spelling of the same sentence.
+func TestCheckFileCollapsesTheLoginChainForAnEditedLine(t *testing.T) {
+	v4, _ := prompt.Text(4)
+	edited := strings.Replace(v4, "自己运行 `skmr auth login`", "自己运行 `my-login`", 1)
+	if edited == v4 {
+		t.Fatal("the test did not change the login line")
+	}
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(edited))
+	result := CheckFile(path)
+	// The edited login line is v4's signature, so v4 cannot be the base; v2 has no login line and
+	// all its lines are present.
+	if result.State != "legacy" || result.BaseVersion != 2 {
+		t.Fatalf("result = %+v, want legacy at v2", result)
+	}
+	skipped, modified := 0, 0
+	for _, change := range result.Changes {
+		switch change.Kind {
+		case "skipped":
+			skipped++
+		case "modified":
+			modified++
+		}
+	}
+	if skipped != 1 || modified != 1 {
+		t.Errorf("changes = %+v, want one skipped login and one modified search", result.Changes)
+	}
+}
+
+// **A file that kept only the changed line is not current.** Otherwise an agent that wrote just the
+// new sentence would hear "当前" and `--remember` would silence the rest of the rule.
+func TestCheckFileDoesNotCallAPartialFileCurrent(t *testing.T) {
+	v5 := string(prompt.Block())
+	lines := strings.Split(v5, "\n")
+	partial := lines[0] + "\n" + lines[2] + "\n" // heading + the changed search line
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(partial))
+	if result := CheckFile(path); result.State == "present" {
+		t.Errorf("a partial file was called current: %+v", result)
+	}
+}
+
+// **One missing line in a current file is named, not hidden.** It may be the person's deletion (the
+// file is still current) or a torn write; the agent gets the line so it can decide.
+func TestCheckFileNamesTheOneMissingCurrentLine(t *testing.T) {
+	v5 := string(prompt.Block())
+	lines := strings.Split(v5, "\n")
+	kept := append([]string{}, lines[:len(lines)-2]...) // drop the last rule line; keep the heading
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(strings.Join(kept, "\n")))
+	result := CheckFile(path)
+	if result.State != "present" {
+		t.Fatalf("result = %+v, want present", result)
+	}
+	if len(result.Missing) != 1 || !strings.Contains(result.Missing[0], "闲聊") {
+		t.Errorf("Missing = %q, want the deleted line named", result.Missing)
+	}
+}
+
+// **Three edits in an older version is too far.** Two are the person's touch-ups; three no longer
+// identify the version confidently, and the agent is sent to review the file instead of applying a
+// diff anchored on a guess.
+func TestCheckFileRefusesAHalfEditedOldVersion(t *testing.T) {
+	v4, _ := prompt.Text(4)
+	edited := strings.Replace(v4, "涉及个人隐私的查询", "涉及隐私的查询", 1)
+	edited = strings.Replace(edited, "闲聊、常识问答", "闲聊和常识", 1)
+	edited = strings.Replace(edited, "要新建/修改/发布/共享/删除 skill 时", "要改 skill 时", 1)
+	if edited == v4 {
+		t.Fatal("the test did not change three lines")
+	}
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(edited))
+	result := CheckFile(path)
+	if result.State != "modified" {
+		t.Errorf("result = %+v, want modified", result)
+	}
+}
+
+// **A heavily edited later file is not the first version.** The first version is identified by a
+// majority, but a file carrying the login line (even rewritten) came from a later version; anchoring
+// it at v2 would re-offer the login line beside the person's own.
+func TestCheckFileDoesNotAnchorAnEditedLaterFileAtV2(t *testing.T) {
+	v5 := string(prompt.Block())
+	edited := strings.Replace(v5, "用 `skmr skill invoke <地址>` 加载正文后再做", "用别的方式加载", 1)
+	edited = strings.Replace(edited, "自己运行 `skmr auth login`", "自己运行 `skmr auth login --web`", 1)
+	edited = strings.Replace(edited, "涉及个人隐私的查询", "涉及隐私的查询", 1)
+	if edited == v5 {
+		t.Fatal("the test did not change three lines")
+	}
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(edited))
+	result := CheckFile(path)
+	if result.State == "legacy" && result.BaseVersion == 2 {
+		t.Errorf("an edited v5 file was anchored at v2: %+v", result)
+	}
+}
+
+// **The oldest version has no predecessor, so its signature is its whole text.** A majority plus the
+// heading must still identify it after two user edits; otherwise the machines that most need the
+// update are sent to rewrite the whole file.
+func TestCheckFileRecognisesAV2FileWithTwoUserEdits(t *testing.T) {
+	v2, _ := prompt.Text(2)
+	edited := strings.Replace(v2, "涉及个人隐私的查询", "涉及隐私的查询", 1)
+	edited = strings.Replace(edited, "闲聊、常识问答", "闲聊和常识", 1)
+	if edited == v2 {
+		t.Fatal("the test did not change two lines")
+	}
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(edited))
+	result := CheckFile(path)
+	if result.State != "legacy" || result.BaseVersion != 2 {
+		t.Fatalf("result = %+v, want legacy at v2", result)
+	}
+	if len(result.Changes) != 2 {
+		t.Errorf("changes = %+v, want the login add and the search rewrite", result.Changes)
+	}
+}
+
+// **Two edits in an older version still identify that version.** The old base is only a starting
+// point for the diff; sending a customised v4 file to 「无法判断」 would ask the agent to rewrite
+// lines the person deliberately changed.
+func TestCheckFileRecognisesAnOldVersionWithTwoUserEdits(t *testing.T) {
+	v4, _ := prompt.Text(4)
+	edited := strings.Replace(v4, "涉及个人隐私的查询", "涉及隐私的查询", 1)
+	edited = strings.Replace(edited, "闲聊、常识问答", "闲聊和常识", 1)
+	if edited == v4 {
+		t.Fatal("the test did not change two lines")
+	}
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, []byte(edited))
+	result := CheckFile(path)
+	if result.State != "legacy" || result.BaseVersion != 4 {
+		t.Fatalf("result = %+v, want legacy at v4", result)
+	}
+	if len(result.Changes) != 1 || result.Changes[0].Kind != "modified" {
+		t.Errorf("changes = %+v, want only the search line", result.Changes)
+	}
+}
+
+// **User-added lines do not make a file old.** The v5 text is a substring, so the file is current;
+// the person's own sentences stay exactly where they are.
+func TestCheckFileTreatsUserAddedLinesAsCurrent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "CLAUDE.md")
+	write(t, path, append(append([]byte{}, prompt.Block()...), []byte("我自己的补充。\n")...))
+	result := CheckFile(path)
+	if result.State != "present" || len(result.Changes) != 0 {
+		t.Errorf("result = %+v, want present with no changes", result)
 	}
 }
 

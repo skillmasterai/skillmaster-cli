@@ -86,6 +86,10 @@ jobs:
       # **`decline` runs first, before any other successful command.** Every successful command
       # sends the coverage report at most once per 24h; an `auth status` first would send
       # `declined=false` and throttle the decline. T3/T5 expect the declined row.
+      #
+      # **The state file is schema 3.** `decline` writes `declined_version`; the schema 2
+      # `declined` boolean is migrated on read and never written. The report still carries
+      # `declined` because the CLI derives it from `declined_version`.
       - name: Auth against staging
         env:
           SKILLMASTER_SERVER: ${{ vars.STAGING_SERVER }}
@@ -100,7 +104,8 @@ jobs:
           skmr auth status
           skmr self rule print > "$RUNNER_TEMP/rule.md"
           skmr self rule check "$RUNNER_TEMP/rule.md"
-          grep -q '"declined":true' "$SKILLMASTER_HOME/rule-state.json"
+          grep -q '"schema":3' "$SKILLMASTER_HOME/rule-state.json"
+          grep -qE '"declined_version":[1-9][0-9]*' "$SKILLMASTER_HOME/rule-state.json"
 
   windows:
     name: Windows install, auth, rule and report
@@ -158,4 +163,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'skmr self rule print failed' }
           skmr self rule check $rule
           $state = Get-Content (Join-Path $env:SKILLMASTER_HOME 'rule-state.json') -Raw
-          if ($state -notmatch '"declined":true') { throw "rule-state.json does not record the decline: $state" }
+          # Schema 3 writes `declined_version`; the schema 2 `declined` boolean is read-only legacy.
+          if ($state -notmatch '"schema":3' -or $state -notmatch '"declined_version":[1-9]') {
+            throw "rule-state.json does not record the schema 3 decline: $state"
+          }

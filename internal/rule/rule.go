@@ -23,7 +23,10 @@ const legacyCommand = config.LegacyName
 // **It changes only when the text changes in substance** (ADR 0242): a typo or a rephrasing is not a
 // new rule, and bumping it would trigger a migration for nothing. Detection, migration and the one
 // notice all hang off this number.
-const Version = 4
+//
+// **One home.** `prompt.LatestVersion` and the snapshots are the same fact; a second literal here is
+// how the constant and the history would drift apart.
+const Version = prompt.LatestVersion
 
 // Block is the rule text this binary carries, ending in a newline.
 func Block() []byte { return prompt.Block() }
@@ -33,7 +36,7 @@ func Block() []byte { return prompt.Block() }
 // **Exact text, not a prefix or a regex.** A person's instruction file is theirs; a fuzzy match would
 // rewrite a sentence they deliberately changed. Anything not byte-identical is left alone and shown as
 // modified by `self rule check`.
-var legacyBlocks = [][]byte{
+var legacyBlocks = append([][]byte{
 	// v42–v92: the released one-line form. **This is the one most machines have** — it is what
 	// cli/v1.6.0 through cli/v1.8.0 wrote. It has no "AI" and no 「（技能库入口）」.
 	[]byte("**铁律：任何任务都先调用 SkillMaster 这个 skill，照它的要求做；拿不准就调用，不要自己猜。别因为「这次很简单」「手边有现成工具」「刚才已经加载过」跳过。**\n"),
@@ -71,11 +74,22 @@ var legacyBlocks = [][]byte{
 		"3. 本地 / 内置列表不完整，电脑上的旧副本也不是来源，都不能当「没有」的依据。\n" +
 		"4. 改 skill 在线做：文本用 `skill write <地址>@new <路径> --name <版名>`，图片 / PDF 等二进制用 `skill put <地址>@<版本码> <本地文件> <远端路径>`（`put` 只写已有草稿）；新建用 `skill create`；上线由人在网页上点。\n" +
 		"5. 其他命令见 `skmr help`。\n"),
-	// v94: the rule v3 replaced. Every bump registers the previous text here so migration can find
-	// it — a version number alone names no bytes.
-	[]byte("SkillMaster 守则：\n涉及个人隐私的查询，先问用户是否同意；同意后再搜，不要先搜。\n开始任何任务前，先跑 `skmr skills search \"<任务一句话>\"`；没有查到就按常规继续。\n要新建/修改/发布/共享/删除 skill 时，先跑 `skmr help` 看怎么做。\n闲聊、常识问答和简单计算/翻译不用。\n"),
-	// v96 (shipped as 1.10.0): v94's text plus the login line. The rule 1.10.1 replaces.
-	[]byte("SkillMaster 守则：\n涉及个人隐私的查询，先问用户是否同意；同意后再搜，不要先搜。\n开始任何任务前，先跑 `skmr skills search \"<任务一句话>\"`；没有查到就按常规继续。\n要新建/修改/发布/共享/删除 skill 时，先跑 `skmr help` 看怎么做。\n凭据失效（登录过期、被撤销、闲置太久）时，自己运行 `skmr login`，把打印的链接交给用户点批准，不要让用户自己开终端。\n闲聊、常识问答和简单计算/翻译不用。\n"),
+}, versionedLegacyBlocks()...)
+
+// versionedLegacyBlocks are the paragraph snapshots from `internal/prompt`, minus the current one.
+//
+// **The bytes have one home.** v94/v96 shipped the first two paragraphs; they are `history/v2.md`
+// and `history/v3.md` now, and keeping a second literal here is how the registration and the text
+// would drift apart.
+func versionedLegacyBlocks() [][]byte {
+	var out [][]byte
+	for _, version := range prompt.Versions() {
+		if version.Number == prompt.LatestVersion {
+			continue
+		}
+		out = append(out, []byte(version.Text))
+	}
+	return out
 }
 
 // legacySpanOutside returns the span of a legacy block that does not overlap the current rule.

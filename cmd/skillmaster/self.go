@@ -46,20 +46,35 @@ func selfRule(args []string) (err error) {
 		os.Stdout.Write(rule.Block())
 		return nil
 	case "check":
-		if len(args) != 2 {
+		path := ""
+		remember := false
+		for _, arg := range args[1:] {
+			switch {
+			case arg == "--remember":
+				remember = true
+			// **A flag is not a file name.** `self rule check --not-a-flag` would otherwise answer
+			// 「没有」 about a path that never existed, which reads as a fact instead of a typo.
+			case strings.HasPrefix(arg, "-"):
+				return unknownFlag("self rule check", arg)
+			case path == "":
+				path = arg
+			default:
+				return usagef("%s", usageAt("self rule check"))
+			}
+		}
+		if path == "" {
 			return usagef("%s", usageAt("self rule check"))
 		}
-		// **A flag is not a file name.** `self rule check --not-a-flag` would otherwise answer
-		// 「没有」 about a path that never existed, which reads as a fact instead of a typo.
-		if strings.HasPrefix(args[1], "-") {
-			return unknownFlag("self rule check", args[1])
-		}
-		return ruleCheck(args[1])
+		return ruleCheck(path, remember)
 	case "decline":
-		if len(args) > 1 {
-			return unknownFlag("self rule decline", args[1])
+		undo := false
+		for _, arg := range args[1:] {
+			if arg != "--undo" {
+				return unknownFlag("self rule decline", arg)
+			}
+			undo = true
 		}
-		return ruleDecline()
+		return ruleDecline(undo)
 	default:
 		return unknownName("self rule", args[0], childNames("self rule"))
 	}
@@ -68,58 +83,137 @@ func selfRule(args []string) (err error) {
 // ruleCheckWords are the words v94's `install --check` used, kept because agents and docs already
 // speak them (ADR 0249).
 var ruleCheckWords = map[string]string{
-	"present":   "当前",
 	"legacy":    "旧版",
-	"modified":  "被改过",
+	"modified":  "无法判断",
 	"ignored":   "读不到",
 	"absent":    "没有",
 	"unmanaged": "不管",
 }
 
-// ruleCheck answers one file's state, and only answers it.
+// ruleCheck answers one file's state and, for an old one, the lines that are missing.
 //
 // **Exit 0 means "the editor reads the current rule"; every other answer is 1**, which is what lets
 // an agent run it as a check. A usage error stays 2 through the caller.
-func ruleCheck(path string) error {
-	state, detail := rule.CheckPath(path)
-	word := ruleCheckWords[state]
-	if word == "" {
-		word = state
-	}
+//
+// **The changes are stdout, not a version note on stderr.** The agent needs the list to act; putting
+// it on the diagnostic stream is how 1.10.2's notice ended up inside a user's memory file.
+func ruleCheck(path string, remember bool) error {
+	result := rule.CheckFile(path)
 	shown := path
 	if abs, err := rule.ExpandPath(path); err == nil {
 		shown = abs
 	}
-	if detail != "" {
-		fmt.Printf("%s  %s（%s）\n", word, shown, detail)
-	} else {
-		fmt.Printf("%s  %s\n", word, shown)
-	}
-	// **What changed, where the file is wrong.** The ordinary notice is off for the whole
-	// `self rule` group (see hintAllow); this is the one place it still helps, because the agent has
-	// just found an old or edited block and needs the reason to update it. stderr, because stdout
-	// answers the question and nothing is written from this output.
-	if state == "legacy" || state == "modified" {
-		if note := rule.VersionNote(rule.Version); note != "" {
-			fmt.Fprintf(os.Stderr, "守则已到第 %d 版：%s\n", rule.Version, sentence(note))
+	switch {
+	case result.State == "present":
+		line := "当前  " + shown
+		switch {
+		case result.Detail != "":
+			line += "（" + result.Detail + "）"
+		case len(result.Missing) > 0:
+			// **A missing line is named, not hidden.** It may be the person's edit (and
+			// `--remember` still records), or a torn write; either way the agent should see it.
+			line += "（缺 1 行：" + result.Missing[0] + "；可能是你删掉的）"
+		}
+		fmt.Println(line)
+	case result.State == "legacy" && result.BaseVersion > 0:
+		fmt.Printf("第 %d 版  %s\n", result.BaseVersion, shown)
+		for _, change := range result.Changes {
+			fmt.Println("  " + formatChange(change))
+		}
+	default:
+		word := ruleCheckWords[result.State]
+		if word == "" {
+			word = result.State
+		}
+		if result.Detail != "" {
+			fmt.Printf("%s  %s（%s）\n", word, shown, result.Detail)
+		} else {
+			fmt.Printf("%s  %s\n", word, shown)
 		}
 	}
-	if state == "present" {
+	if remember {
+		return rememberRule(result)
+	}
+	if result.State == "present" {
 		return nil
 	}
 	return &exitError{code: 1}
 }
 
-// ruleDecline records "stop asking" and nothing else.
-func ruleDecline() error {
+// formatChange is what the agent reads for one line: add it, replace the old one, or leave it alone.
+func formatChange(change rule.Change) string {
+	switch change.Kind {
+	case "added":
+		return "新增：" + change.New
+	case "modified":
+		return fmt.Sprintf("修改：%s → %s", change.Old, change.New)
+	case "skipped":
+		return "跳过：" + change.New + "（这一行找不到，可能被改过）"
+	default:
+		return change.New
+	}
+}
+
+// rememberRule records the agent's report, but only when there is nothing left to write.
+//
+// **A refused `--remember` is the point of the command.** It would be easy to record the version and
+// go quiet; that is exactly the old bug, in a new place. The file is current, or the only changes
+// left are lines the person edited; anything else means the update has not happened.
+func rememberRule(result rule.CheckResult) error {
+	// **A current block with an old copy beside it is not finished.** The editor reads two rule
+	// sets; the install docs already say to delete the leftover first.
+	if result.State == "present" && result.Detail != "" {
+		fmt.Println("文件里旁边还有一段旧守则，先删掉再 --remember。")
+		return &exitError{code: 1}
+	}
+	unapplied := 0
+	for _, change := range result.Changes {
+		if change.Kind != "skipped" {
+			unapplied++
+		}
+	}
+	// **A pre-v2 one-liner is not a versioned paragraph.** There is no diff to have applied; it has
+	// to be rewritten from `self rule print`, so `--remember` must not silence it.
+	if result.State != "present" && (result.State != "legacy" || result.BaseVersion == 0 || unapplied > 0) {
+		if unapplied > 0 {
+			fmt.Printf("还有 %d 行没更新，先改完再 --remember。\n", unapplied)
+		} else {
+			fmt.Println("这个文件还没到可记录的状态；先按上面的说明处理。")
+		}
+		return &exitError{code: 1}
+	}
 	dir, err := config.Dir()
 	if err != nil {
 		return fmt.Errorf("找不到用户配置目录：%w", err)
 	}
-	if err := rule.SetDeclined(dir, true); err != nil {
+	if err := rule.MarkApplied(dir, rule.Version); err != nil {
+		return fmt.Errorf("记录守则版本：%w", err)
+	}
+	if result.State == "present" {
+		fmt.Printf("已记下：第 %d 版已应用。\n", rule.Version)
+		return nil
+	}
+	fmt.Printf("已记下：剩下的都是你改过的行，第 %d 版视为已应用。\n", rule.Version)
+	return nil
+}
+
+// ruleDecline records the person's answer for this rule version and nothing else.
+func ruleDecline(undo bool) error {
+	dir, err := config.Dir()
+	if err != nil {
+		return fmt.Errorf("找不到用户配置目录：%w", err)
+	}
+	if undo {
+		if err := rule.ClearDeclined(dir); err != nil {
+			return err
+		}
+		fmt.Println("已恢复：下次命令会重新提示。")
+		return nil
+	}
+	if err := rule.SetDeclined(dir, rule.Version); err != nil {
 		return err
 	}
-	fmt.Println("已记下：不再自动提示守则更新。")
+	fmt.Printf("已记下：不再提示第 %d 版的守则更新；第 %d 版仍会提示一次。\n", rule.Version, rule.Version+1)
 	return nil
 }
 
@@ -133,7 +227,7 @@ func installedRuleLine() (string, bool) {
 		return "", false
 	}
 	st, _, err := rule.LoadLocalState(dir)
-	if err != nil || st.Declined {
+	if err != nil || st.DeclinedVersion >= rule.Version {
 		return "", false
 	}
 	home, err := os.UserHomeDir()
