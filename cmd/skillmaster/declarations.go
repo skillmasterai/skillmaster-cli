@@ -89,12 +89,12 @@ var commandHelp = declarationsCatalog{
 			Name:  "rule",
 			Label: "守则",
 			Body: `守则（Agent）：
-  1. 先问用户写不写、写哪份记忆文件。
+  1. 先问用户写不写、写哪份文件。
   2. 取正文：skmr self rule print
-  3. 先备份，再写进你客户端的文件；Cursor 的 .mdc 开头要有
-     frontmatter（---、description、alwaysApply: true），写完重载窗口，项目在主目录下。
-  4. 回读：skmr self rule check <路径>（当前且无旧段）。
-  5. 不让写：skmr self rule decline。
+  3. 先备份再写；Cursor 的 .mdc 要 frontmatter（---、alwaysApply: true），写完重载窗口。
+  4. 按新增/修改行改完：skmr self rule check <路径>
+  5. 到当前版后记下：skmr self rule check <路径> --remember
+  6. 拒绝这一版：skmr self rule decline（--undo 恢复）
 CLI 不写，也不给默认路径。
 凭据失效：Agent 自己运行 skmr auth login。
 `,
@@ -360,27 +360,33 @@ var topSpecs = []*help.Spec{
 	{
 		Path:    "self rule check",
 		Summary: "看一个文件的守则状态",
-		Usage:   "skmr self rule check <路径>",
+		Usage:   "skmr self rule check <路径> [--remember]",
 		Args:    []help.Arg{{Name: "<路径>", Key: "path"}},
-		Output: "读一次这个文件，不改它：当前（退出码 0）、旧版、被改过、读不到、没有、不管（都是 1）。" +
+		Flags: []help.Flag{
+			{Name: "--remember", Summary: "文件已更新后记下这一版"},
+		},
+		Output: "读一次这个文件，不改它：当前（退出码 0）、第 N 版（逐行列出新增/修改/跳过）、无法判断是哪一版、旧版（早于第 2 版的旧格式，需按 self rule print 重写）、读不到、没有、不管（都是 1）。" +
 			"「读不到」是 Cursor 的 .mdc 缺 frontmatter——编辑器会忽略整个文件；「不管」是符号链接、目录或在 Git 仓库里的项目级文件；" +
-			"「当前」后面若带「旁边还有一段旧守则」，先删掉那段再查。",
+			"--remember 只在文件已到当前版、或只剩你改过的行时记下已应用；还有未更新的行、或旁边有一段旧守则会被拒绝。",
 		Failures: []help.Failure{
 			{Code: "usage", Summary: "没给路径，或给了不止一个", Next: "只给一个要检查的文件路径"},
 		},
-		Examples: []string{"skmr self rule check <路径>"},
+		Examples: []string{"skmr self rule check <路径>", "skmr self rule check <路径> --remember"},
 		Parent:   "self rule",
 		Exits:    exitsLocal,
 	},
 	{
 		Path:    "self rule decline",
-		Summary: "不再自动提示",
-		Usage:   "skmr self rule decline",
-		Output:  "记下「不再提示」：之后命令末尾不再出现守则更新提示；已写入的文件不动。",
+		Summary: "这一版不再自动提示",
+		Usage:   "skmr self rule decline [--undo]",
+		Flags: []help.Flag{
+			{Name: "--undo", Summary: "恢复自动提示"},
+		},
+		Output: "记下「不再提示这一版」：这一版的提示不再出现，下一版仍会提示一次；已写入的文件不动。--undo 清掉拒绝和提示节流。",
 		Failures: []help.Failure{
 			{Code: "usage", Summary: "多给了参数", Next: "去掉多余的参数"},
 		},
-		Examples: []string{"skmr self rule decline"},
+		Examples: []string{"skmr self rule decline", "skmr self rule decline --undo"},
 		Parent:   "self rule",
 		Exits:    exitsLocal,
 	},

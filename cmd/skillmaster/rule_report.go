@@ -61,7 +61,7 @@ func reportRule(dir string) {
 	// 1.10.1 has no per-file record to read a version off.
 	base := api.RuleReport{
 		RuleVersion: rule.Version,
-		Declined:    st.Declined,
+		Declined:    st.DeclinedVersion >= rule.Version,
 		CLIVersion:  version.String(),
 		OS:          reportOS(),
 	}

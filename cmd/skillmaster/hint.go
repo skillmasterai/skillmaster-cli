@@ -3,25 +3,35 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
+	"github.com/skillmasterai/skillmaster-cli/internal/prompt"
 	"github.com/skillmasterai/skillmaster-cli/internal/rule"
 )
 
-// hintText is the one line ADR 0249 allows.
+// hintText is the one notice ADR 0249 allows, now carrying the version's line diff (ADR 0262).
 //
 // **It says what changed.** A bare "update the rule" is the shape of a prompt injection: an
-// instruction to overwrite a file, with no reason and no diff. The note for the rule version (kept
-// in `rule.VersionNotes`), plus why the file matters and where the full text can be read, makes it
-// the product's own instruction that a person can check first.
+// instruction to overwrite a file, with no reason and no diff. The version note, the changed lines,
+// and why the file matters make it the product's own instruction that a person can check first.
 //
 // **It names no file and no path.** Which file an agent reads is the agent's own fact: a list here
 // is how 1.x sent a WorkBuddy user to Claude's `CLAUDE.md` (ADR 0248 §背景).
-func hintText() string {
-	const why = "先运行 skmr self rule print 把全文给用户看，问他要不要更新；还没写过就是首次写入——这段守则让用户的 Skill 随叫随到；同意并备份后写进你自己的全局记忆文件。"
+func hintText(changes []prompt.Change) string {
+	head := fmt.Sprintf("（守则已到第 %d 版", rule.Version)
 	if note := rule.VersionNote(rule.Version); note != "" {
-		return fmt.Sprintf("守则已到第 %d 版：%s%s", rule.Version, sentence(note), why)
+		head += "：" + sentence(note)
 	}
-	return fmt.Sprintf("守则已到第 %d 版。%s", rule.Version, why)
+	out := []string{head}
+	for _, change := range changes {
+		out = append(out, "  "+prompt.FormatChange(change))
+	}
+	out = append(out, fmt.Sprintf(
+		"  运行 skmr self rule check <你的全局记忆文件> 按清单更新；已经是第 %d 版的加 --remember。"+
+			"这段守则让 Skill 随叫随到；已有旧版的按差异改并告诉用户，还没有守则的先运行 skmr self rule print 取全文，问用户、备份后再写。）",
+		rule.Version))
+	return strings.Join(out, "\n")
 }
 
 // hintRuns is the seam TestMain closes: a test that runs a command must not write a state file into
@@ -51,12 +61,14 @@ func hintAllowed(args []string) bool {
 	return hintAllow[args[0]]
 }
 
-// hintRule prints at most one line per rule version (ADR 0246, kept by ADR 0249).
+// hintRule prints at most once a day per rule version, until the file is reported applied or the
+// person declines that version (ADR 0262).
 //
 // **Nothing is printed on stdout and nothing changes the command's result.** The state file is
-// written after the line, so a machine that sees the notice never sees it twice for the same rule;
-// a write failure only means the next command may repeat it. An unreadable state file says nothing
-// and spends nothing: the notice is about a version, not a guess.
+// written after the line, so the same version stays quiet for the rest of the day; it comes back
+// tomorrow if neither `--remember` nor `decline` has stopped it. A write failure only means the next
+// command may repeat it. An unreadable state file says nothing and spends nothing: the notice is
+// about a version, not a guess.
 func hintRule(dir string) {
 	st, _, err := rule.LoadLocalState(dir)
 	if err != nil {
@@ -64,12 +76,12 @@ func hintRule(dir string) {
 		// already a fresh state (see rule.LoadLocalState).
 		return
 	}
-	if st.Declined || st.HintedVersion >= rule.Version {
+	now := time.Now()
+	if !rule.HintDue(st, rule.Version, now) {
 		return
 	}
-	fmt.Fprintln(os.Stderr, hintText())
-	st.HintedVersion = rule.Version
-	_ = rule.SaveLocalState(dir, st)
+	fmt.Fprintln(os.Stderr, hintText(prompt.LineDiff(rule.Version-1, rule.Version)))
+	rule.MarkNotified(dir, rule.Version, now)
 }
 
 // sentence ends a note with one full stop, so the line reads as prose rather than two fragments.
