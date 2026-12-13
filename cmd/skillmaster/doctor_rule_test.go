@@ -85,7 +85,7 @@ func TestDoctorRuleStateSaysOkWhenEveryKnownClientHasIt(t *testing.T) {
 
 func TestDoctorRuleStateSaysDeclined(t *testing.T) {
 	dir := isolateConfig(t)
-	if err := rule.SetDeclined(dir, true); err != nil {
+	if err := rule.SetDeclined(dir, rule.Version); err != nil {
 		t.Fatal(err)
 	}
 	lines := ruleLines(dir)

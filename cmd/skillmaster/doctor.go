@@ -171,8 +171,8 @@ func doctorCmd(ctx context.Context, args []string) error {
 // "recorded files" view went with the ledger.
 func reportRuleState(dir string, report func(name, state, detail string)) {
 	st, _, stateErr := rule.LoadLocalState(dir)
-	if stateErr == nil && st.Declined {
-		report("守则", "信息", "已拒绝守则更新（skmr self rule decline）；要重新写：skmr self rule print，先问用户")
+	if stateErr == nil && st.DeclinedVersion >= rule.Version {
+		report("守则", "信息", "已拒绝这一版守则更新（skmr self rule decline）；要重新写：skmr self rule print，先问用户")
 		return
 	}
 	home, err := os.UserHomeDir()

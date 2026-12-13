@@ -13,6 +13,8 @@ var VersionNotes = map[int]string{
 	3: "凭据失效时由 Agent 自己运行 skmr login，把链接交给用户点批准，不让用户开终端。",
 	// v97: the login line now names the command this release declares.
 	4: "登录命令改用正式写法 `skmr auth login`，旧写法 `skmr login` 仍可用。",
+	// v103: the search line now names the loader, because the host's Skill tool is not it.
+	5: "查到相关的 skill 后用 `skmr skill invoke <地址>` 加载正文，不要用宿主自带的 Skill 工具。",
 }
 
 // VersionNote is the line for a version, empty when this build has none. A release always knows the

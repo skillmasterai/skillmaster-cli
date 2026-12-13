@@ -20,8 +20,12 @@ func TestTheBlockIsTheApprovedText(t *testing.T) {
 		// final sentence searched before asking in 5 of 6 cases; putting consent first raised full
 		// compliance from 1/6 to 4/6 (PII never entered a search command in either run).
 		"涉及个人隐私的查询，先问用户是否同意；同意后再搜，不要先搜。",
-		// **CLI-first**: the rule names the two commands an agent needs, without a skill to load.
-		"开始任何任务前，先跑 `skmr skills search \"<任务一句话>\"`；没有查到就按常规继续。",
+		// **CLI-first**: the rule names the commands an agent needs, without a skill to load.
+		"开始任何任务前，先跑 `skmr skills search \"<任务一句话>\"`；",
+		// **The loader is the CLI's, not the host's** (v103): without this line the agent found a
+		// result and reached for its own Skill tool, which does not know the address.
+		"查到相关的，用 `skmr skill invoke <地址>` 加载正文后再做，不要用宿主自带的 Skill 工具；",
+		"没有查到就按常规继续。",
 		"要新建/修改/发布/共享/删除 skill 时，先跑 `skmr help` 看怎么做。",
 		// **The exception stays explicit** — without it the rule fires on small talk.
 		"闲聊、常识问答和简单计算/翻译不用。",

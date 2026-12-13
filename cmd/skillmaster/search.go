@@ -16,6 +16,13 @@ const (
 	searchPageLimit = 50
 )
 
+// loadHint is the one line that turns an address into an action.
+//
+// **It belongs to the result, not to the rule** (ADR 0242 §决定 4): an agent that has just read a
+// list of addresses needs the command that takes one. `skills list` already says it; `skills search`
+// did not, and the agent fell back to the host's own Skill loader — the error 1.10.4 produced.
+const loadHint = "（加载某一个：skmr skill invoke <上面某一行的地址>。）"
+
 func search(ctx context.Context, args []string) error {
 	options, err := parseQueryArgs(args, true)
 	if err != nil {
@@ -88,6 +95,9 @@ func search(ctx context.Context, args []string) error {
 		if options.scope == api.ScopeLibrary {
 			fmt.Println("（如果已有目标 skill、只是说法对不上：先问用户，再 skmr skill my-when-to-use set <地址> --text <说法>；只对库里的 skill 有效。）")
 		}
+		if publicHinted && len(found.publicCandidates) > 0 {
+			fmt.Println(loadHint)
+		}
 		return nil
 	}
 	if found.note != "" {
@@ -107,6 +117,7 @@ func search(ctx context.Context, args []string) error {
 		// "that is everything", which is a claim the CLI would be making on the server's behalf.
 		fmt.Printf("（还有更多结果；缩小关键词、加分类或公开标签再试。）\n")
 	}
+	fmt.Println(loadHint)
 	return nil
 }
 

@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skillmasterai/skillmaster-cli/internal/api"
 	"github.com/skillmasterai/skillmaster-cli/internal/config"
+	"github.com/skillmasterai/skillmaster-cli/internal/prompt"
 	"github.com/skillmasterai/skillmaster-cli/internal/rule"
 )
 
@@ -57,13 +59,13 @@ func TestTheAgentIsToldToRunTheLoginItself(t *testing.T) {
 // Claude's `CLAUDE.md` (ADR 0248 §背景); the fix is a sentence that cannot be read as "update that
 // one".
 func TestHintTextNamesNoPath(t *testing.T) {
-	line := hintText()
+	line := hintText(prompt.LineDiff(rule.Version-1, rule.Version))
 	for _, forbidden := range []string{".claude", ".codex", ".workbuddy", ".cursor", "/", "~"} {
 		if strings.Contains(line, forbidden) {
 			t.Errorf("the hint names %q: %q", forbidden, line)
 		}
 	}
-	for _, want := range []string{"skmr self rule print", "问他要不要更新", "你自己的全局记忆文件"} {
+	for _, want := range []string{"skmr self rule check", "skmr self rule print", "--remember", "你的全局记忆文件"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the hint omits %q: %q", want, line)
 		}
@@ -74,7 +76,7 @@ func TestHintTextNamesNoPath(t *testing.T) {
 // file" is the shape of an injection; the version note and the reason are what make it the
 // product's own instruction (owner, 2026-11-26).
 func TestHintTextSaysWhatChangedAndWhy(t *testing.T) {
-	line := hintText()
+	line := hintText(prompt.LineDiff(rule.Version-1, rule.Version))
 	for _, want := range []string{
 		fmt.Sprintf("第 %d 版", rule.Version),
 		"Skill 随叫随到",
@@ -122,31 +124,31 @@ func TestHintAllowedKeepsTheNoticeOffOtherCommands(t *testing.T) {
 	}
 }
 
-func TestHintRulePrintsOncePerRuleVersion(t *testing.T) {
+func TestHintRulePrintsOncePerDay(t *testing.T) {
 	dir := isolateConfig(t)
 	first := captureStderr(t, func() { hintRule(dir) })
-	if !strings.Contains(first, "skmr self rule print") {
+	if !strings.Contains(first, "skmr self rule check") {
 		t.Fatalf("first run printed %q", first)
 	}
 	if again := captureStderr(t, func() { hintRule(dir) }); again != "" {
 		t.Errorf("the second run printed again: %q", again)
 	}
 	st, _, err := rule.LoadLocalState(dir)
-	if err != nil || st.HintedVersion != rule.Version {
-		t.Errorf("hinted_version = %d (err %v), want %d", st.HintedVersion, err, rule.Version)
+	if err != nil || st.NotifiedVersion != rule.Version {
+		t.Errorf("hinted_version = %d (err %v), want %d", st.NotifiedVersion, err, rule.Version)
 	}
 }
 
 func TestHintRuleHonoursDecline(t *testing.T) {
 	dir := isolateConfig(t)
-	if err := rule.SetDeclined(dir, true); err != nil {
+	if err := rule.SetDeclined(dir, rule.Version); err != nil {
 		t.Fatal(err)
 	}
 	if out := captureStderr(t, func() { hintRule(dir) }); out != "" {
 		t.Errorf("a declined machine was hinted: %q", out)
 	}
 	st, _, _ := rule.LoadLocalState(dir)
-	if st.HintedVersion != 0 {
+	if st.NotifiedVersion != 0 {
 		t.Error("a declined machine's hint state was written")
 	}
 }
@@ -154,20 +156,46 @@ func TestHintRuleHonoursDecline(t *testing.T) {
 // **A state file that will not parse is treated as a fresh machine.** Saving in place can leave a
 // torn file; the next command prints the notice once and the save repairs it. A read error (as
 // opposed to a parse error) still says nothing.
+// **A missed notice comes back tomorrow.** The old build spent it the moment it printed; this one
+// treats it as a throttle, so a machine that did not act still hears about the version.
+func TestHintRuleReturnsTheNextDay(t *testing.T) {
+	dir := isolateConfig(t)
+	if err := rule.SaveLocalState(dir, rule.LocalState{
+		NotifiedVersion: rule.Version,
+		NotifiedAt:      time.Now().Add(-25 * time.Hour).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out := captureStderr(t, func() { hintRule(dir) }); !strings.Contains(out, "skmr self rule check") {
+		t.Errorf("the next day produced %q, want the notice", out)
+	}
+}
+
+// **`--remember` is a stop.** Once the agent reports the file, the same version is silent.
+func TestHintRuleStopsAfterRemember(t *testing.T) {
+	dir := isolateConfig(t)
+	if err := rule.MarkApplied(dir, rule.Version); err != nil {
+		t.Fatal(err)
+	}
+	if out := captureStderr(t, func() { hintRule(dir) }); out != "" {
+		t.Errorf("an applied machine was hinted: %q", out)
+	}
+}
+
 func TestHintRuleTreatsACorruptStateAsFresh(t *testing.T) {
 	dir := isolateConfig(t)
 	if err := os.WriteFile(rule.LocalStatePath(dir), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out := captureStderr(t, func() { hintRule(dir) }); !strings.Contains(out, "skmr self rule print") {
+	if out := captureStderr(t, func() { hintRule(dir) }); !strings.Contains(out, "skmr self rule check") {
 		t.Errorf("a corrupt state file produced %q, want the notice", out)
 	}
 	st, _, err := rule.LoadLocalState(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.HintedVersion != rule.Version {
-		t.Errorf("hinted version = %d, want %d (the save should repair the file)", st.HintedVersion, rule.Version)
+	if st.NotifiedVersion != rule.Version {
+		t.Errorf("hinted version = %d, want %d (the save should repair the file)", st.NotifiedVersion, rule.Version)
 	}
 }
 
@@ -206,15 +234,15 @@ func TestRunPrintsTheRuleNoticeOnce(t *testing.T) {
 			t.Fatalf("startup: %v", err)
 		}
 	})
-	if !strings.Contains(first, "skmr self rule print") {
+	if !strings.Contains(first, "skmr self rule check") {
 		t.Fatalf("the first command printed %q", first)
 	}
 	if second := captureStderr(t, func() { _ = run(context.Background(), []string{"startup"}) }); second != "" {
 		t.Errorf("the second command printed again: %q", second)
 	}
 	st, _, _ := rule.LoadLocalState(dir)
-	if st.HintedVersion != rule.Version {
-		t.Errorf("hinted version = %d, want %d", st.HintedVersion, rule.Version)
+	if st.NotifiedVersion != rule.Version {
+		t.Errorf("hinted version = %d, want %d", st.NotifiedVersion, rule.Version)
 	}
 }
 
@@ -235,7 +263,7 @@ func TestRunLeavesTheNoticeUnspentWhenTheCommandFails(t *testing.T) {
 		t.Errorf("a failed command printed %q", out)
 	}
 	st, _, _ := rule.LoadLocalState(dir)
-	if st.HintedVersion != 0 {
+	if st.NotifiedVersion != 0 {
 		t.Error("a failed command marked the version")
 	}
 }

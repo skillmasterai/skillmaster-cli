@@ -212,7 +212,7 @@ func TestReportMarksTheAttemptBeforeSending(t *testing.T) {
 func TestReportCarriesTheRefusal(t *testing.T) {
 	_, dir := isolatedMachine(t)
 	recorder := newReportServer(t)
-	if err := rule.SetDeclined(dir, true); err != nil {
+	if err := rule.SetDeclined(dir, rule.Version); err != nil {
 		t.Fatal(err)
 	}
 
